@@ -117,8 +117,9 @@ venv.bak/
 # Rope project settings
 .ropeproject
 
-# VSCode project settings
-.vscode/
+# Editor project settings
+.vscode
+.idea
 
 # Editor config
 config.json
