@@ -11,7 +11,7 @@ paths:
 
 hazard:
   # Undefended fluvial return period maps, relative to paths.data
-  rp_path: "hazards/flrf_ud_Q{RP}.tif"
+  rp_path: "hazard/flrf_ud_Q{RP}.tif"
   return_periods: [20, 50, 100, 200, 500, 1500]
   # Hazard onset return period: zero depth at or below this RP for cells
   # first wet at the lowest mapped RP. Cells first wet at a higher mapped RP
@@ -21,11 +21,21 @@ hazard:
 haz:
   path: "basins/haz_500.gpkg"
   id_column: "T500_ID"
+  # Polygons sharing an ID (cross-border HAZs split by country) are one HAZ.
+  # HAZs of these types are skipped: Coast HAZs are catch-alls spanning many
+  # countries, so their windows would be huge.
+  type_column: "T500_Type"
+  exclude_types: ["Coast"]
 
 events:
   types: ["Obs", "Sim"]
-  # Relative to paths.data; {TYPE} is one of events.types
-  rp_path: "events/{TYPE}EventRp.csv"
+  # JBA regional event files, relative to paths.incoming_data: one folder per
+  # region (R01 ... R16) holding {TYPE}EventRp_<date>.csv and
+  # {TYPE}EventInfo_<date>.csv. Each region is converted to Parquet once.
+  source_dir: "global_2021/GlobalEventSet"
+  # Regions to convert; empty means every region folder in source_dir
+  regions: []
+  # Relative to paths.data
   op_path: "events/RiverOpInfo.gpkg"
   # A HAZ with no OP inside takes the nearest OP within this distance
   nearest_op_max_distance_m: 100000
@@ -37,7 +47,19 @@ assets:
   source_path: "infrastructure/africa_{layer}_network.parquet"
   # Layers to run. Leave empty to use every source file that matches
   # source_path and ends in _edges, _nodes or _polygons.
-  layers: []
+  # Costed layers follow jba_events.cost_type. airport_polygons, airport_nodes
+  # and airport_terminal_nodes overlap the terminal and field polygons;
+  # road_nodes are junctions of the road edges; iww_nodes and maritime_nodes
+  # are points for the IWW and port polygons. Repeated or null IDs (features
+  # of one facility) are made unique by prepare_assets.
+  layers:
+    - road_edges
+    - railway_edges
+    - railway_nodes
+    - airport_terminal_polygons
+    - airport_field_polygons
+    - iww_polygons
+    - maritime_polygons
   id_column: "id"
 
 defended:
@@ -49,19 +71,41 @@ damage:
   # Relative to paths.data: costs/{layer}.csv and curves/{asset_type}/{cost_type}.csv
   cost_path: "costs/{layer}.csv"
   curves_dir: "curves/{asset_type}"
+  # Repository CSV mapping each (layer, cost_type) to a Nirandjan et al. (2024)
+  # curve and cost; build_vulnerability writes costs and curves from it. A row
+  # with no curve_id is exposure-only. Set to null to supply costs and curves
+  # by hand instead.
+  vulnerability_mapping: "workflow/vulnerability_mapping.csv"
+  # Nirandjan et al. (2024) database (Zenodo 13889558), downloaded to
+  # paths.incoming_data/{vulnerability_dir}
+  vulnerability_dir: "nirandjan-2024-vulnerabilty"
+  vulnerability_urls:
+    curves: "https://zenodo.org/records/13889558/files/Table_D2_Hazard_Fragility_and_Vulnerability_Curves_V1.1.0.xlsx?download=1"
+    costs: "https://zenodo.org/records/13889558/files/Table_D3_Costs_V1.1.0.xlsx?download=1"
+  # Database costs are 2020 euros; one fixed rate converts them (2020 annual
+  # average EUR/USD). No regional price scaling.
+  eur_to_usd: 1.142
 
 admin:
   # Admin-1 polygons with an admin-0 attribute (e.g. GADM level 1), relative
   # to paths.data. Set path to null to skip admin aggregation.
   path: "admin/adm1.gpkg"
-  adm1_column: "GID_1"
-  adm0_column: "GID_0"
+  adm1_column: "shapeID"
+  adm0_column: "shapeGroup"
+  # geoBoundaries CGAZ ADM1, relative to paths.incoming_data. Converted to
+  # path by the prepare_admin rule. The GeoJSON is used because the CGAZ
+  # GeoPackage lacks shapeID and shapeGroup.
+  source_path: "geoboundaries-cgaz/geoBoundariesCGAZ_ADM1.geojson"
 
 risk:
   # Event set used for expected annual and exceedance values
   event_type: "Sim"
   # Years the event set represents
   years: 10000
+  # "annual": exceedance of each simulated year's summed losses, per JBA
+  # region (start.year in {TYPE}EventInfo). "occurrence": exceedance of the
+  # largest single event. Expected annual values are the same either way.
+  exceedance_basis: "annual"
   # Annual exceedance probabilities to report (1/p is the return period)
   exceedance_probabilities: [0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001]
 
@@ -74,8 +118,14 @@ disconnection:
   depth_threshold_m: 0.5
   # JRC GHS-POP 2020 1 km grid, relative to paths.data
   population_path: "population/GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.tif"
+  # Downloaded to paths.incoming_data/ghsl/ if population_path is missing
+  population_url: "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_POP_GLOBE_R2023A/GHS_POP_E2020_GLOBE_R2023A_54009_1000/V1-0/GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.zip"
   # JRC GHSL Urban Centre Database, relative to paths.data
   centres_path: "population/GHS_UCDB.gpkg"
+  # Downloaded to paths.incoming_data/ghsl/ if centres_path is missing; the
+  # general-characteristics layer is converted to centres_path
+  centres_url: "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_UCDB_GLOBE_R2024A/GHS_UCDB_GLOBE_R2024A/V1-1/GHS_UCDB_GLOBE_R2024A_V1_1.zip"
+  centres_layer: "GHS_UCDB_THEME_GENERAL_CHARACTERISTICS_GLOBE_R2024A"
   centre_id_column: "ID_UC_G0"
   # Metric CRS used to blend population and centres into the roads (snapping
   # distances are measured in it; route lengths are geodesic)

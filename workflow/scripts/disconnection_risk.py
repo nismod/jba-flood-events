@@ -28,7 +28,7 @@ import os
 import click
 import duckdb
 
-from jba_events.risk import exceedance, expected_annual
+from jba_events.risk import exceedance_table, expected_annual, register_event_years
 
 VALUES = ["population_disconnected", "population_detoured", "detour_person_km"]
 LEVEL_KEYS = {"adm1": ["adm1", "adm0"], "adm0": ["adm0"], "total": []}
@@ -37,11 +37,16 @@ LEVEL_KEYS = {"adm1": ["adm1", "adm0"], "adm0": ["adm0"], "total": []}
 @click.command()
 @click.option("--years", required=True, type=float)
 @click.option("--probability", "probabilities", required=True, multiple=True, type=float)
+@click.option(
+    "--event_years", "event_years_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
+    help="Parquet files of event.id, region, year. If given, exceedance is per region on annual totals",
+)
 @click.option("--output_dir", required=True, type=click.Path(file_okay=False))
 @click.argument("event_tables", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
-def main(years, probabilities, output_dir, event_tables):
+def main(years, probabilities, event_years_paths, output_dir, event_tables):
     os.makedirs(output_dir, exist_ok=True)
     con = duckdb.connect()
+    event_years = register_event_years(con, event_years_paths)
     files = ", ".join("'" + f.replace("'", "''") + "'" for f in event_tables)
     sums = ", ".join(f"sum({v}) AS {v}" for v in VALUES)
 
@@ -61,7 +66,7 @@ def main(years, probabilities, output_dir, event_tables):
             1 - math.exp(-n / years) for n in expected.pop("n_events").fillna(0)
         ]
         expected.to_parquet(os.path.join(output_dir, f"{level}_expected_annual.parquet"), index=False)
-        exceedance(con, "events", keys, VALUES, years, probabilities).to_parquet(
+        exceedance_table(con, "events", keys, VALUES, years, probabilities, event_years).to_parquet(
             os.path.join(output_dir, f"{level}_exceedance.parquet"), index=False
         )
         logging.info("%s: %d rows", level, len(expected))

@@ -19,6 +19,8 @@ from jba_events.disconnection import min_csr
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 YEARS = 4  # risk.years in the test config
+# event IDs in the synthetic regional event files (see conftest.py)
+OBS_1, SIM_10, SIM_11 = "R01_T_Obs_1", "R01_T_Sim_10", "R01_T_Sim_11"
 
 
 @pytest.fixture(scope="module")
@@ -43,8 +45,8 @@ def test_haz_links_and_event_rps(run):
     links = read(run, "prepared", "events", "haz_op_links.parquet")
     assert sorted(links.haz_id.unique()) == ["A", "B"]  # C is too far from any OP
     rp = read(run, "prepared", "events", "Obs_haz_event_rp.parquet").set_index(["haz_id", "event.id"])
-    assert rp.loc[("A", 1), "rp"] == pytest.approx(30)
-    assert rp.loc[("B", 1), "rp"] == pytest.approx(200)  # gmean(100, 400)
+    assert rp.loc[("A", OBS_1), "rp"] == pytest.approx(30)
+    assert rp.loc[("B", OBS_1), "rp"] == pytest.approx(200)  # gmean(100, 400)
 
 
 def test_splits_partition_assets_between_hazs(run):
@@ -70,7 +72,7 @@ def test_asset_event_damages(run):
     assert not dmg.duplicated(["haz", "id", "adm1", "event_id"]).any()
 
     # event 1 in HAZ A has RP 30: only cells wet from RP20 (columns 40-49) flood, all in Y1
-    a = dmg[(dmg.haz == "A") & (dmg.event_id == 1) & (dmg.id == "r1")]
+    a = dmg[(dmg.haz == "A") & (dmg.event_id == OBS_1) & (dmg.id == "r1")]
     assert a.adm1.tolist() == ["Y1"]
     depth = 0.1 + 0.1 * (np.log(30) - np.log(20)) / (np.log(50) - np.log(20))
     assert a.max_depth_m.iloc[0] == pytest.approx(depth, abs=1e-6)
@@ -81,19 +83,19 @@ def test_asset_event_damages(run):
     assert a.damage_undefended_usd.iloc[0] == pytest.approx(wet["size"].sum() * 100 * 0.5 * depth, rel=1e-5)
 
     # HAZ B event 1 has RP 200 > SoP 100: nothing is protected
-    b = dmg[(dmg.haz == "B") & (dmg.event_id == 1) & (dmg.id == "r1")]
+    b = dmg[(dmg.haz == "B") & (dmg.event_id == OBS_1) & (dmg.id == "r1")]
     assert (b.damage_defended_usd == b.damage_undefended_usd).all()
 
 
 def test_defended_protection_below_sop(run):
     dmg = read(run, "asset_event_damages", "Sim", "road_edges")
-    b = dmg[(dmg.haz == "B") & (dmg.event_id == 11) & (dmg.id == "r1")].iloc[0]  # RP 50 <= SoP 100
+    b = dmg[(dmg.haz == "B") & (dmg.event_id == SIM_11) & (dmg.id == "r1")].iloc[0]  # RP 50 <= SoP 100
     splits = read(run, "exposure", "road_edges")
     protected = splits[(splits.haz == "B") & splits.sop.notna()]
     assert b.exposed_size - b.exposed_size_defended == pytest.approx(protected["size"].sum())
     assert b.damage_defended_usd == pytest.approx(b.damage_undefended_usd * b.exposed_size_defended / b.exposed_size)
     # Sim event 10 in A is capped at the RP1500 depth
-    a = dmg[(dmg.haz == "A") & (dmg.event_id == 10)]
+    a = dmg[(dmg.haz == "A") & (dmg.event_id == SIM_10)]
     assert np.allclose(a.max_depth_m, 0.6)
 
 
@@ -124,10 +126,11 @@ def test_exposure_only_layers(run):
     assert edges[edges.id == "r2"].damage_undefended_usd.isna().all()
 
 
-def test_empty_haz_outputs(run):
-    # HAZ C is off the grid and has no OP: outputs exist and are empty
-    assert len(gpd.read_parquet(os.path.join(run, "exposure", "road_edges", "haz=C", "splits.parquet"))) == 0
-    assert len(read(run, "asset_event_damages", "Obs", "road_edges", "haz=C", "part.parquet")) == 0
+def test_hazs_without_assets_are_skipped(run):
+    # HAZ C holds no assets (and has no OP): select_hazs leaves it out, so it gets no jobs
+    with open(os.path.join(run, "prepared", "haz_ids.txt")) as fh:
+        assert fh.read().split() == ["A", "B"]
+    assert not os.path.exists(os.path.join(run, "exposure", "road_edges", "haz=C"))
 
 
 def test_event_losses_by_region(run):
@@ -138,7 +141,7 @@ def test_event_losses_by_region(run):
         assert losses.damage_undefended_usd.sum() == pytest.approx(total)
     adm0 = read(run, "event_losses", "Sim", "road_edges", "adm0.parquet")
     # event 11 floods country Y in both HAZ A and HAZ B: one summed row
-    assert len(adm0[(adm0.adm0 == "Y") & (adm0.event_id == 11)]) == 1
+    assert len(adm0[(adm0.adm0 == "Y") & (adm0.event_id == SIM_11)]) == 1
 
 
 def test_expected_annual_and_exceedance(run):
@@ -203,7 +206,7 @@ def test_population_baseline(run):
 def test_population_disconnected_and_detoured(run):
     events = pd.concat(read(run, "disconnection", "Sim", "events", f"part-{i}.parquet") for i in range(2))
     # only Sim event 10 floods r1 to 0.5 m or more
-    assert set(events.event_id) == {10}
+    assert set(events.event_id) == {SIM_10}
     undefended = events[events.protection == "undefended"].set_index("adm1")
     assert undefended.index.tolist() == ["X1"]
     # the 100 on r1 are cut off; the 40 on the bypass go the long way round

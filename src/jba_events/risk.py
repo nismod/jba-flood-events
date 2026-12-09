@@ -11,6 +11,13 @@ year, and events as independent (Poisson):
   least one such event is 1 - exp(-k / n_years). This is an occurrence
   exceedance probability: it describes the largest single event in a year,
   not the sum of a year's events.
+
+With an event-to-year mapping (`event_years`: event_id, region, year), values
+are first summed over each simulated year, per region, and the k-th largest
+annual total has an annual exceedance probability of k / n_years. This is an
+aggregate exceedance probability. It is computed per region because the JBA
+regions may not share one simulated timeline; years with no loss count as
+zero.
 """
 
 import math
@@ -19,13 +26,17 @@ import duckdb
 import pandas as pd
 
 
-def exceedance_ranks(probabilities, n_years: float) -> dict[float, int]:
-    """Rank k (1 = largest event) whose annual exceedance probability is each p."""
+def exceedance_ranks(probabilities, n_years: float, annual: bool = False) -> dict[float, int]:
+    """Rank k (1 = largest) whose annual exceedance probability is each p.
+
+    For event values (occurrence), k events in n_years is a Poisson rate, so
+    p = 1 - exp(-k / n_years). For annual totals, p = k / n_years.
+    """
     ranks = {}
     for p in probabilities:
         if not 0 < p < 1:
             raise ValueError(f"Exceedance probability must be in (0, 1): {p}")
-        frequency = -math.log(1 - p)
+        frequency = p if annual else -math.log(1 - p)
         ranks[p] = max(1, math.floor(frequency * n_years + 1e-9))
     return ranks
 
@@ -47,7 +58,7 @@ def expected_annual(con: duckdb.DuckDBPyConnection, relation: str, keys, values,
 
 
 def exceedance(
-    con: duckdb.DuckDBPyConnection, relation: str, keys, values, n_years: float, probabilities
+    con: duckdb.DuckDBPyConnection, relation: str, keys, values, n_years: float, probabilities, annual: bool = False
 ) -> pd.DataFrame:
     """Value of each of `values` at each annual exceedance probability, per key.
 
@@ -55,7 +66,7 @@ def exceedance(
     column per value. A value is 0 where fewer events than the rank have a
     positive value.
     """
-    ranks = exceedance_ranks(probabilities, n_years)
+    ranks = exceedance_ranks(probabilities, n_years, annual)
     rank_table = pd.DataFrame({"probability": list(ranks), "rn": list(ranks.values())})
     rank_table["return_period"] = 1 / rank_table.probability
     con.register("_exceedance_ranks", rank_table)
@@ -85,3 +96,59 @@ def exceedance(
         out[value] = out[value].fillna(0.0)
     con.unregister("_exceedance_ranks")
     return out.drop(columns="rn").sort_values([*keys, "probability"], ascending=[True] * len(keys) + [False]).reset_index(drop=True)
+
+
+def annual_totals(con: duckdb.DuckDBPyConnection, relation: str, keys, values, event_years: str) -> str:
+    """Create a temp table of each value summed per (key, region, year) and return its name.
+
+    `event_years` is a table or view of (event_id, region, year). Events
+    without a year are an error, since they would silently drop out.
+    """
+    (missing,) = con.execute(
+        f"SELECT count(*) FROM (SELECT DISTINCT event_id FROM {relation}) ANTI JOIN {event_years} USING (event_id)"
+    ).fetchone()
+    if missing:
+        raise ValueError(f"{missing} events have no year in the event-year table")
+    key_sql = "".join(f"r.{_quote(k)}, " for k in keys)
+    sums = ", ".join(f"sum(r.{_quote(v)}) AS {_quote(v)}" for v in values)
+    name = "_annual_totals"
+    con.execute(
+        f"CREATE OR REPLACE TEMP TABLE {name} AS SELECT {key_sql}y.region, y.year, {sums} "
+        f"FROM {relation} r JOIN {event_years} y USING (event_id) "
+        f"GROUP BY ALL"
+    )
+    return name
+
+
+def annual_exceedance(
+    con: duckdb.DuckDBPyConnection, relation: str, keys, values, n_years: float, probabilities, event_years: str
+) -> pd.DataFrame:
+    """Aggregate (annual total) exceedance values per key and JBA region.
+
+    Returns one row per (key, region, probability) with `return_period` and a
+    column per value.
+    """
+    totals = annual_totals(con, relation, keys, values, event_years)
+    return exceedance(con, totals, [*keys, "region"], values, n_years, probabilities, annual=True)
+
+
+def register_event_years(con: duckdb.DuckDBPyConnection, paths) -> str | None:
+    """View `event_years` (event_id, region, year) over Parquet files from events_to_parquet.
+
+    Returns the view name, or None if there are no files.
+    """
+    if not paths:
+        return None
+    files = ", ".join("'" + p.replace("'", "''") + "'" for p in paths)
+    con.execute(
+        f'CREATE OR REPLACE TEMP VIEW event_years AS SELECT "event.id" AS event_id, region, year '
+        f"FROM read_parquet([{files}])"
+    )
+    return "event_years"
+
+
+def exceedance_table(con, relation, keys, values, n_years, probabilities, event_years=None) -> pd.DataFrame:
+    """Annual-aggregate exceedance per region if `event_years` is given, else occurrence exceedance."""
+    if event_years:
+        return annual_exceedance(con, relation, keys, values, n_years, probabilities, event_years)
+    return exceedance(con, relation, keys, values, n_years, probabilities)

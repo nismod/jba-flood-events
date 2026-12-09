@@ -7,7 +7,10 @@ over several layers, give several `--event_losses_dir` and no `--asset_events`
 For each level this writes:
 
     {level}_expected_annual.parquet   key..., expected_annual_{value}...
-    {level}_exceedance.parquet        key..., probability, return_period, {value}...
+    {level}_exceedance.parquet        key..., [region,] probability, return_period, {value}...
+
+With --event_years, exceedance is on annual totals per JBA region; without,
+it is on single events (occurrence).
 
 Example:
 
@@ -25,7 +28,7 @@ import os
 import click
 import duckdb
 
-from jba_events.risk import exceedance, expected_annual
+from jba_events.risk import exceedance_table, expected_annual, register_event_years
 
 LEVEL_KEYS = {"haz": ["haz"], "adm1": ["adm1", "adm0"], "adm0": ["adm0"]}
 
@@ -36,10 +39,15 @@ LEVEL_KEYS = {"haz": ["haz"], "adm1": ["adm1", "adm0"], "adm0": ["adm0"]}
 @click.option("--value", "values", required=True, multiple=True)
 @click.option("--asset_events", default=None, type=click.Path(exists=True, file_okay=False))
 @click.option("--event_losses_dir", "loss_dirs", required=True, multiple=True, type=click.Path(exists=True, file_okay=False))
+@click.option(
+    "--event_years", "event_years_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
+    help="Parquet files of event.id, region, year. If given, exceedance is per region on annual totals",
+)
 @click.option("--output_dir", required=True, type=click.Path(file_okay=False))
-def main(years, probabilities, values, asset_events, loss_dirs, output_dir):
+def main(years, probabilities, values, asset_events, loss_dirs, event_years_paths, output_dir):
     os.makedirs(output_dir, exist_ok=True)
     con = duckdb.connect()
+    event_years = register_event_years(con, event_years_paths)
     values = list(values)
     sums = ", ".join(f'sum("{v}") AS "{v}"' for v in values)
 
@@ -64,7 +72,7 @@ def main(years, probabilities, values, asset_events, loss_dirs, output_dir):
     for level, (keys, relation) in relations.items():
         ead = expected_annual(con, relation, keys, values, years)
         ead.to_parquet(os.path.join(output_dir, f"{level}_expected_annual.parquet"), index=False)
-        exc = exceedance(con, relation, keys, values, years, probabilities)
+        exc = exceedance_table(con, relation, keys, values, years, probabilities, event_years)
         exc.to_parquet(os.path.join(output_dir, f"{level}_exceedance.parquet"), index=False)
         logging.info("%s: %d keys", level, len(ead))
 

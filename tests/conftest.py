@@ -60,7 +60,7 @@ def write_rasters(directory):
 
 def make_dataset(root):
     data = os.path.join(root, "processed_data")
-    write_rasters(os.path.join(data, "hazards"))
+    write_rasters(os.path.join(data, "hazard"))
 
     os.makedirs(os.path.join(data, "basins"))
     gpd.GeoDataFrame(
@@ -75,13 +75,23 @@ def make_dataset(root):
         geometry=[Point(10.2, 0.7), Point(10.7, 0.7), Point(10.8, 0.5)],
         crs="EPSG:4326",
     ).to_file(os.path.join(data, "events", "RiverOpInfo.gpkg"))
-    for event_type, rows in {
-        "Obs": [(1, 1, 30.0), (1, 2, 100.0), (1, 3, 400.0), (2, 2, 5.0)],
-        "Sim": [(10, 1, 2000.0), (11, 1, 15.0), (11, 2, 50.0), (11, 3, 50.0)],
-    }.items():
-        pd.DataFrame(rows, columns=["event.id", "op.id", "rp"]).to_csv(
-            os.path.join(data, "events", f"{event_type}EventRp.csv")
-        )
+    # JBA regional event files: one region, R01. Event IDs carry the region
+    # prefix, as in the real files; see event_id() in test_workflow.py
+    events_dir = os.path.join(root, "incoming_data", "global_2021", "GlobalEventSet", "R01")
+    os.makedirs(events_dir)
+    for event_type, rows, years in [
+        ("Obs", [(1, 1, 30.0), (1, 2, 100.0), (1, 3, 400.0), (2, 2, 5.0)], {1: 1979, 2: 1980}),
+        # Sim events in different simulated years, so annual totals equal event values
+        ("Sim", [(10, 1, 2000.0), (11, 1, 15.0), (11, 2, 50.0), (11, 3, 50.0)], {10: 1, 11: 2}),
+    ]:
+        rp = pd.DataFrame(rows, columns=["event.id", "op.id", "rp"])
+        rp["event.id"] = [f"R01_T_{event_type}_{n}" for n in rp["event.id"]]
+        for column in ["peak.day.id", "start.day.id", "end.day.id"]:
+            rp[column] = 1
+        rp.to_csv(os.path.join(events_dir, f"{event_type}EventRp_20200101.csv"), index=False)
+        pd.DataFrame(
+            {"event.id": [f"R01_T_{event_type}_{n}" for n in years], "start.day.id": 1, "start.year": list(years.values())}
+        ).to_csv(os.path.join(events_dir, f"{event_type}EventInfo_20200101.csv"), index=False)
 
     os.makedirs(os.path.join(data, "infrastructure"))
     # r1 crosses from HAZ A into HAZ B along y = 0.705 (row 29). r2 crosses r1
@@ -160,12 +170,16 @@ def make_dataset(root):
     with open(os.path.join(root, "test_config.yaml"), "w") as fh:
         fh.write(
             "risk:\n  years: 4\n  exceedance_probabilities: [0.5, 0.2]\n"
+            "assets:\n  layers: []\n"
+            "haz:\n  type_column: null\n  exclude_types: []\n"
+            "admin:\n  adm1_column: GID_1\n  adm0_column: GID_0\n"
+            "damage:\n  vulnerability_mapping: null\n"
             "disconnection:\n  chunks: 2\n  criticality_chunks: 2\n  population_path: population/ghs_pop.tif\n"
             "  centres_path: population/urban_centres.gpkg\n"
         )
 
     with open(os.path.join(root, "config.json"), "w") as fh:
-        json.dump({"paths": {"incoming_data": "incoming_data", "data": data, "figures": "figures", "results": "results"}}, fh)
+        json.dump({"paths": {"incoming_data": os.path.join(root, "incoming_data"), "data": data, "figures": "figures", "results": "results"}}, fh)
     return data
 
 
