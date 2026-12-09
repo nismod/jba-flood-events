@@ -1,9 +1,9 @@
-"""Link every HAZ to its river observation points (OPs).
+"""Link every HAZ (from prepare_haz) to its river observation points (OPs).
 
 Example:
 
     python workflow/scripts/link_haz_op.py \
-        --haz_path processed_data/basins/haz_500.gpkg --haz_id_column T500_ID \
+        --haz_path processed_data/prepared/haz.parquet --haz_id_column haz_id \
         --op_path processed_data/events/RiverOpInfo.gpkg \
         --max_distance_m 100000 --distance_crs ESRI:102023 \
         --output processed_data/prepared/events/haz_op_links.parquet
@@ -12,9 +12,9 @@ Example:
 import logging
 
 import click
-import geopandas as gpd
 
 from jba_events.events import OP_ID, link_haz_op
+from jba_events.io import read_vector
 
 
 @click.command()
@@ -25,9 +25,9 @@ from jba_events.events import OP_ID, link_haz_op
 @click.option("--distance_crs", required=True)
 @click.option("--output", required=True, type=click.Path(dir_okay=False, writable=True))
 def main(haz_path, haz_id_column, op_path, max_distance_m, distance_crs, output):
-    haz = gpd.read_file(haz_path, columns=[haz_id_column])
+    haz = read_vector(haz_path, columns=[haz_id_column])
     haz[haz_id_column] = haz[haz_id_column].astype(str)
-    ops = gpd.read_file(op_path, columns=[OP_ID])
+    ops = read_vector(op_path, columns=[OP_ID])
     links = link_haz_op(haz, ops, haz_id_column, max_distance_m, distance_crs)
     links.to_parquet(output, index=False)
 

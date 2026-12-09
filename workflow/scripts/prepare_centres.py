@@ -2,7 +2,8 @@
 
 Reads one theme layer of the UCDB GeoPackage, strips the byte-order marks
 that prefix its field names (e.g. '\\ufeffID_UC_G0'), and writes the centre
-ID, main name, country, 2025 population and geometry.
+ID, main name, country, 2025 population and geometry, reprojected from
+Mollweide to EPSG:4326.
 
     python workflow/scripts/prepare_centres.py \
         --ucdb incoming_data/ghsl/GHS_UCDB_GLOBE_R2024A.gpkg \
@@ -13,9 +14,8 @@ ID, main name, country, 2025 population and geometry.
 import logging
 
 import click
-import geopandas as gpd
 
-from jba_events.io import write_gpkg
+from jba_events.io import read_vector, write_gpkg
 
 KEEP = {
     "ID_UC_G0": "ID_UC_G0",
@@ -30,12 +30,14 @@ KEEP = {
 @click.option("--layer", required=True)
 @click.option("--output", required=True, type=click.Path(dir_okay=False))
 def main(ucdb, layer, output):
-    centres = gpd.read_file(ucdb, layer=layer)
+    centres = read_vector(ucdb, layer=layer)
     centres.columns = [c.lstrip("\ufeff") if c != centres.geometry.name else c for c in centres.columns]
     missing = sorted(set(KEEP) - set(centres.columns))
     if missing:
         raise click.ClickException(f"{ucdb}:{layer} has no fields {missing}")
     centres = centres[[*KEEP, centres.geometry.name]].rename(columns=KEEP)
+    # published in Mollweide (EPSG:54009) only; reprojected once so every disconnection input is lon/lat
+    centres = centres.to_crs("EPSG:4326")
     write_gpkg(centres, output, layer="urban_centres")
     logging.info("Wrote %d urban centres to %s", len(centres), output)
 

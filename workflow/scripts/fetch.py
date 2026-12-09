@@ -10,10 +10,10 @@ One file from a zip (the zip is kept, so a rerun extracts without
 downloading again):
 
     python workflow/scripts/fetch.py \
-        --url https://.../GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.zip \
-        --zip_path incoming_data/ghsl/GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.zip \
-        --member GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.tif \
-        --output processed_data/population/GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.tif
+        --url https://.../GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.zip \
+        --zip_path incoming_data/ghsl/GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.zip \
+        --member GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.tif \
+        --output processed_data/population/GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.tif
 """
 
 import logging

@@ -1,4 +1,4 @@
-"""The continental hazard grid, and windows of it for each HAZ.
+"""The continental hazard grid, windows of it, and sampling of its cells.
 
 All return period (RP) maps must share one grid. Cell indices
 (`raster_i` column, `raster_j` row) are always global indices on that grid,
@@ -7,11 +7,11 @@ so they are consistent across HAZs and can be joined directly.
 
 import json
 import math
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, asdict
 
 import numpy as np
 import rasterio
-import rasterio.features
 import rasterio.windows
 from affine import Affine
 
@@ -66,6 +66,11 @@ class HazardGrid:
         data["transform"] = tuple(data["transform"])
         return cls(**data)
 
+    def cell_centres(self, i, j):
+        """x, y of the centres of global cells (column i, row j)."""
+        a, _, c, _, e, f = self.transform
+        return c + (np.asarray(i) + 0.5) * a, f + (np.asarray(j) + 0.5) * e
+
     def window_for_bounds(self, bounds) -> "GridWindow":
         """Smallest window of whole cells covering `bounds`, cut to the grid."""
         minx, miny, maxx, maxy = bounds
@@ -97,10 +102,6 @@ class GridWindow:
         return self.width == 0 or self.height == 0
 
     @property
-    def rio_window(self) -> rasterio.windows.Window:
-        return rasterio.windows.Window(self.col_off, self.row_off, self.width, self.height)
-
-    @property
     def affine(self) -> Affine:
         return self.grid.affine @ Affine.translation(self.col_off, self.row_off)
 
@@ -121,30 +122,48 @@ class GridWindow:
         j[outside] = -1
         return i, j
 
-    def read(self, path) -> np.ndarray:
-        """Read band 1 for this window as float32, with nodata and negatives as 0."""
-        if self.is_empty:
-            return np.zeros((self.height, self.width), dtype=np.float32)
+
+def clean_depths(data: np.ndarray, nodata) -> np.ndarray:
+    """Band values as float32 depths, with nodata, non-finite and negative values as 0."""
+    data = data.astype(np.float32)
+    if nodata is not None and not np.isnan(nodata):
+        data[data == nodata] = 0
+    data[~np.isfinite(data) | (data < 0)] = 0
+    return data
+
+
+def sample_cells(path, i: np.ndarray, j: np.ndarray, threads: int = 8) -> np.ndarray:
+    """Band 1 at global cells (column i, row j), as cleaned depths.
+
+    Reads only the raster's internal tiles that hold a requested cell, so
+    sparse cells across a continental raster are cheap. Tiles are read and
+    decompressed in `threads` threads (GDAL releases the GIL), each with its
+    own open dataset.
+    """
+    i, j = np.asarray(i, dtype=np.int64), np.asarray(j, dtype=np.int64)
+    out = np.zeros(len(i), dtype=np.float32)
+    if len(i) == 0:
+        return out
+    with rasterio.open(path) as src:
+        bh, bw = src.block_shapes[0]
+        width, height = src.width, src.height
+    n_block_cols = -(-width // bw)
+    block = (j // bh) * n_block_cols + (i // bw)
+    order = np.argsort(block, kind="stable")
+    edges = np.flatnonzero(np.r_[True, np.diff(block[order]) != 0, True])
+    groups = [order[start:end] for start, end in zip(edges[:-1], edges[1:])]
+
+    def read_blocks(part):
         with rasterio.open(path) as src:
-            data = src.read(1, window=self.rio_window, boundless=False).astype(np.float32)
-            nodata = src.nodata
-        if nodata is not None and not np.isnan(nodata):
-            data[data == nodata] = 0
-        data[~np.isfinite(data) | (data < 0)] = 0
-        return data
+            for idx in part:
+                b = block[idx[0]]
+                col0, row0 = (b % n_block_cols) * bw, (b // n_block_cols) * bh
+                window = rasterio.windows.Window(col0, row0, min(bw, width - col0), min(bh, height - row0))
+                data = clean_depths(src.read(1, window=window), src.nodata)
+                out[idx] = data[j[idx] - row0, i[idx] - col0]
 
-    def mask(self, geometries) -> np.ndarray:
-        """Boolean array, True for cells whose centre lies inside `geometries`.
-
-        Space-partitioning polygons such as HAZs therefore assign each cell
-        to exactly one polygon.
-        """
-        if self.is_empty:
-            return np.zeros((self.height, self.width), dtype=bool)
-        return rasterio.features.geometry_mask(
-            geometries,
-            out_shape=(self.height, self.width),
-            transform=self.affine,
-            all_touched=False,
-            invert=True,
-        )
+    threads = max(1, min(threads, len(groups)))
+    parts = [groups[k::threads] for k in range(threads)]
+    with ThreadPoolExecutor(threads) as pool:
+        list(pool.map(read_blocks, parts))
+    return out

@@ -1,8 +1,8 @@
 """Flood event exposure, damage and risk for transport assets.
 
-Each per-HAZ job reads a window of the continental hazard maps and a bbox
-subset of the prepared continental asset layers. Nothing is clipped or copied
-per HAZ. See workflow-design.md.
+Assets are split once on the continental hazard grid, in chunks; per-HAZ jobs
+then compute event depths and damages for the wet pieces of their HAZ. See
+workflow-design.md.
 
     download_*, prepare_admin, prepare_centres, build_vulnerability
                          once              fetch and prepare population, urban centres, admin
@@ -11,11 +11,13 @@ per HAZ. See workflow-design.md.
     hazard_grid          once              check RP maps share one grid
     prepare_assets       per layer         unique IDs, cost_type, reproject, explode, sort,
                                            write bbox-indexed GeoParquet
-    select_hazs          once (checkpoint) HAZs holding any asset; only these get per-HAZ jobs
+    prepare_haz          once              HAZ polygons to a small sorted GeoParquet
+    split_assets         per layer, chunk  split on the global grid; HAZ by cell centre, mapped depths,
+                                           SoP and admin-1 per piece; keep wet pieces
+    select_hazs          once (checkpoint) HAZs with any wet piece; only these get per-HAZ jobs
     events_to_parquet    per set, region   JBA regional event CSVs to Parquet, checked; event years
     link_haz_op          once              HAZ -> OP links (within, else nearest within limit)
     haz_event_rp         per event set     (HAZ, event) -> RP, geometric mean over OPs
-    split_assets         per HAZ           pieces of every layer on the global grid
     event_damages        per HAZ           depth and damage per (asset, adm1, event), all layers and event sets
     aggregate_losses     per set, layer    event losses by HAZ, adm1, adm0
     risk_metrics         per layer + all   expected annual and exceedance values (annual totals per region)
@@ -90,7 +92,11 @@ wildcard_constraints:
 # Path templates; wildcards are filled by Snakemake.
 SOURCE_ASSETS = data_path(config["assets"]["source_path"])
 PREPARED_ASSETS = data_path("prepared", "assets", "{layer}.parquet")
-SPLITS = data_path("exposure", "{layer}", "haz={HAZ}", "splits.parquet")
+# Wet asset pieces per (layer, chunk), sorted by HAZ, and a per-(HAZ, asset) summary of all pieces
+PIECES_DIR = data_path("exposure", "{layer}")
+PIECES = os.path.join(PIECES_DIR, "part-{chunk}.parquet")
+PIECE_SUMMARY = data_path("exposure_summary", "{layer}", "part-{chunk}.parquet")
+PREPARED_HAZ = data_path("prepared", "haz.parquet")
 HAZ_EVENT_RP = data_path("prepared", "events", "{TYPE}_haz_event_rp.parquet")
 EVENT_RP_PARQUET = data_path("prepared", "events", "{TYPE}", "rp", "{region}.parquet")
 EVENT_YEARS = data_path("prepared", "events", "{TYPE}", "years", "{region}.parquet")
@@ -148,6 +154,15 @@ RISK_EVENT_YEARS = (
 YEARS_FLAGS = flags("event_years", RISK_EVENT_YEARS)
 
 
+def split_chunks(layer):
+    """Number of split_assets jobs for a layer (split.chunks, by layer, else split.default_chunks)."""
+    return int(config["split"]["chunks"].get(layer, config["split"]["default_chunks"]))
+
+
+def all_pieces(template=PIECES):
+    return [template.format(layer=layer, chunk=chunk) for layer in LAYERS for chunk in range(split_chunks(layer))]
+
+
 def duckdb_memory(wildcards, resources):
     """DuckDB memory limit: three quarters of the job's memory, leaving room for Python."""
     return f"{int(resources.mem_mb * 0.75)}MB"
@@ -166,14 +181,14 @@ def disconnection_targets():
     ]
 
 
-checkpoint select_hazs:
-    """HAZs holding any asset; per-HAZ jobs are only made for these."""
+rule prepare_haz:
+    """HAZ polygons as a small sorted GeoParquet, so the large GeoPackage is read once."""
     input:
-        script="workflow/scripts/select_hazs.py",
+        script="workflow/scripts/prepare_haz.py",
         haz=HAZ_PATH,
-        assets=expand(PREPARED_ASSETS, layer=LAYERS),
+        grid=data_path("prepared", "hazard_grid.json"),
     output:
-        data_path("prepared", "haz_ids.txt"),
+        PREPARED_HAZ,
     params:
         types=(
             f"--haz_type_column {config['haz']['type_column']} " + flags("exclude_type", config["haz"]["exclude_types"])
@@ -185,8 +200,19 @@ checkpoint select_hazs:
     shell:
         """
         python {input.script} --haz_path {input.haz} --haz_id_column {HAZ_ID_COLUMN} {params.types} \
-            --output {output} {input.assets}
+            --grid {input.grid} --output {output}
         """
+
+
+checkpoint select_hazs:
+    """HAZs with any wet asset piece; per-HAZ damage jobs are only made for these."""
+    input:
+        script="workflow/scripts/select_hazs.py",
+        pieces=all_pieces(),
+    output:
+        data_path("prepared", "haz_ids.txt"),
+    shell:
+        "python {input.script} --output {output} {input.pieces}"
 
 
 def hazs():
@@ -207,9 +233,10 @@ rule all:
 
 
 rule all_splits:
-    """Piece tables only, for every layer and HAZ: to check exposure before running damages."""
+    """Piece tables only, for every layer: to check exposure before running damages."""
     input:
-        lambda wc: expand(SPLITS, layer=LAYERS, HAZ=hazs()),
+        all_pieces(),
+        all_pieces(PIECE_SUMMARY),
 
 
 rule validate_inputs:
@@ -271,14 +298,14 @@ rule prepare_assets:
 rule link_haz_op:
     input:
         script="workflow/scripts/link_haz_op.py",
-        haz=HAZ_PATH,
+        haz=PREPARED_HAZ,
         ops=data_path(config["events"]["op_path"]),
         valid=rules.validate_inputs.output,
     output:
         data_path("prepared", "events", "haz_op_links.parquet"),
     shell:
         """
-        python {input.script} --haz_path {input.haz} --haz_id_column {HAZ_ID_COLUMN} \
+        python {input.script} --haz_path {input.haz} --haz_id_column haz_id \
             --op_path {input.ops} --max_distance_m {config[events][nearest_op_max_distance_m]} \
             --distance_crs '{config[events][distance_crs]}' --output {output}
         """
@@ -335,36 +362,39 @@ rule haz_event_rp:
 
 
 rule split_assets:
+    """One chunk of a layer's row groups, split on the continental grid."""
     input:
         script="workflow/scripts/split_assets.py",
-        haz=HAZ_PATH,
+        assets=PREPARED_ASSETS,
+        haz=PREPARED_HAZ,
         grid=rules.hazard_grid.output,
         rps=RP_PATHS,
-        assets=expand(PREPARED_ASSETS, layer=LAYERS),
         defended=[DEFENDED_PATH] if DEFENDED_PATH else [],
         admin=[ADMIN_PATH] if ADMIN_PATH else [],
     output:
-        expand(SPLITS, layer=LAYERS, allow_missing=True),
+        pieces=PIECES,
+        summary=PIECE_SUMMARY,
     params:
         rps=" ".join(f"--rp {rp} --rp_path {path}" for rp, path in zip(RPS, RP_PATHS)),
-        layers=flags("layer", LAYERS),
+        n_chunks=lambda wc: split_chunks(wc.layer),
         admin=admin_flags(adm0=False),
-        output_template=lambda wc: SPLITS.replace("{HAZ}", wc.HAZ),
+    threads: config["resources"]["split_assets_threads"]
     resources:
         mem_mb=config["resources"]["split_assets_mem_mb"],
     shell:
         """
-        python {input.script} --haz_id {wildcards.HAZ} --haz_path {input.haz} \
-            --haz_id_column {HAZ_ID_COLUMN} --grid {input.grid} {params.rps} {params.layers} \
-            --asset_template '{PREPARED_ASSETS}' {DEFENDED_FLAGS} {params.admin} \
-            --output_template '{params.output_template}'
+        python {input.script} --layer {wildcards.layer} --chunk {wildcards.chunk} --n_chunks {params.n_chunks} \
+            --threads {threads} \
+            --asset_path {input.assets} --haz_path {input.haz} --grid {input.grid} {params.rps} \
+            {DEFENDED_FLAGS} {params.admin} --output {output.pieces} --summary_output {output.summary}
         """
 
 
 rule event_damages:
     input:
         script="workflow/scripts/event_damages.py",
-        splits=expand(SPLITS, layer=LAYERS, allow_missing=True),
+        haz_ids=rules.select_hazs.output,
+        pieces=all_pieces(),
         haz_event_rp=expand(HAZ_EVENT_RP, TYPE=TYPES),
         costs=rules.validate_inputs.input.costs,
         curves=rules.validate_inputs.input.curves,
@@ -374,14 +404,13 @@ rule event_damages:
         layers=flags("layer", LAYERS),
         types=flags("type", TYPES),
         rps=flags("rp", RPS),
-        splits_template=lambda wc: SPLITS.replace("{HAZ}", wc.HAZ),
         output_template=lambda wc: ASSET_EVENTS.replace("{HAZ}", wc.HAZ),
     resources:
         mem_mb=config["resources"]["event_damages_mem_mb"],
     shell:
         """
         python {input.script} --haz_id {wildcards.HAZ} {params.layers} {params.types} \
-            --splits_template '{params.splits_template}' --haz_event_rp_template '{HAZ_EVENT_RP}' \
+            --pieces_template '{PIECES_DIR}' --haz_event_rp_template '{HAZ_EVENT_RP}' \
             {params.rps} --horp {config[hazard][horp]} \
             --growth_curve_k {config[defended][growth_curve_k]} --cost_template '{COST_TABLE}' \
             --curves_template '{CURVES_DIR}' --output_template '{params.output_template}'
@@ -451,14 +480,18 @@ rule risk_metrics_all_layers:
 rule qa_summary:
     input:
         script="workflow/scripts/qa_summary.py",
-        splits=lambda wc: expand(SPLITS, layer=LAYERS, HAZ=hazs()),
+        pieces=all_pieces(),
+        summaries=all_pieces(PIECE_SUMMARY),
     output:
         data_path("qa", "exposure_summary.csv"),
     params:
         rps=flags("rp", RPS),
-        layer_dirs=" ".join(f"{layer}={data_path('exposure', layer)}" for layer in LAYERS),
+        layers=" ".join(
+            f"{layer}={PIECES_DIR.format(layer=layer)}={os.path.dirname(PIECE_SUMMARY.format(layer=layer, chunk=0))}"
+            for layer in LAYERS
+        ),
     shell:
-        "python {input.script} {params.rps} --output {output} {params.layer_dirs}"
+        "python {input.script} {params.rps} --output {output} {params.layers}"
 
 
 # Draft population-disconnected and detour metrics, and static criticality

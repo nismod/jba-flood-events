@@ -50,20 +50,26 @@ def test_haz_links_and_event_rps(run):
 
 
 def test_splits_partition_assets_between_hazs(run):
+    # every cell of the road is in exactly one HAZ: 50 pieces each, over the full length
+    summary = read(run, "exposure_summary", "road_edges").set_index(["haz", "id"])
+    assert summary.loc[("A", "r1"), "pieces"] == 50 and summary.loc[("B", "r1"), "pieces"] == 50
+    total = summary.loc[[("A", "r1"), ("B", "r1")], "size"].sum()
+    assert total == pytest.approx(0.99 * 111_320 * np.cos(np.radians(0.705)), rel=0.005)
+    # only wet pieces are kept: columns 0-19 are dry at every RP
+    assert summary.loc[("A", "r1"), "pieces_wet"] == 30
+
     splits = gpd.read_parquet(os.path.join(run, "exposure", "road_edges"))
     r1 = splits[splits.id == "r1"]
-    # every cell of the road appears exactly once across the two HAZs
-    assert len(r1) == 100
-    assert not r1.duplicated(["raster_i", "raster_j"]).any()
-    assert set(r1[r1.haz == "A"].raster_i) == set(range(0, 50))
+    assert len(r1) == 80
+    assert not r1.duplicated(["raster_i", "raster_j"]).any() and not splits.split_id.duplicated().any()
+    assert set(r1[r1.haz == "A"].raster_i) == set(range(20, 50))
     assert set(r1[r1.haz == "B"].raster_i) == set(range(50, 100))
-    assert r1["size"].sum() == pytest.approx(0.99 * 111_320 * np.cos(np.radians(0.705)), rel=0.005)
     # defended pieces take the highest overlapping SoP
     defended = r1[r1.sop.notna()]
     assert set(defended.sop) == {100.0}
     assert set(defended.raster_i) == set(range(60, 70))
     # admin-1 boundary at x = 10.3 is column 30
-    assert set(r1[r1.adm1 == "X1"].raster_i) == set(range(0, 30))
+    assert set(r1[r1.adm1 == "X1"].raster_i) == set(range(20, 30))
     assert set(r1[r1.adm1 == "Y1"].raster_i) == set(range(30, 100))
 
 
@@ -103,7 +109,8 @@ def test_defended_protection_below_sop(run):
 
 def test_asset_table_matches_piece_table(run):
     """The stored asset table is the piece-by-event table summed to assets."""
-    splits = read(run, "exposure", "road_edges", "haz=B", "splits.parquet")
+    splits = read(run, "exposure", "road_edges")
+    splits = splits[splits.haz == "B"]
     events = read(run, "prepared", "events", "Sim_haz_event_rp.parquet")
     events = events[events.haz_id == "B"]
     costing = PieceCosting(
@@ -132,7 +139,7 @@ def test_hazs_without_assets_are_skipped(run):
     # HAZ C holds no assets (and has no OP): select_hazs leaves it out, so it gets no jobs
     with open(os.path.join(run, "prepared", "haz_ids.txt")) as fh:
         assert fh.read().split() == ["A", "B"]
-    assert not os.path.exists(os.path.join(run, "exposure", "road_edges", "haz=C"))
+    assert not os.path.exists(os.path.join(run, "asset_event_damages", "Sim", "road_edges", "haz=C"))
 
 
 def test_event_losses_by_region(run):
@@ -174,10 +181,12 @@ def test_expected_annual_and_exceedance(run):
 
 def test_qa_summary(run):
     qa = pd.read_csv(os.path.join(run, "qa", "exposure_summary.csv")).set_index(["layer", "haz"])
+    summary = read(run, "exposure_summary", "road_edges")
+    assert qa.loc[("road_edges", "A"), "pieces"] == summary[summary.haz == "A"].pieces.sum()
+    assert qa.loc[("road_edges", "A"), "assets"] == summary[summary.haz == "A"].id.nunique()
     splits = read(run, "exposure", "road_edges")
-    assert qa.loc[("road_edges", "A"), "pieces"] == (splits.haz == "A").sum()
-    assert qa.loc[("road_edges", "A"), "assets"] == splits[splits.haz == "A"].id.nunique()
-    assert qa.loc[("road_edges", "B"), "size_defended"] > 0
+    assert qa.loc[("road_edges", "A"), "pieces_wet"] == (splits.haz == "A").sum()
+    assert qa.loc[("road_edges", "B"), "size_wet_defended"] > 0
     assert qa.loc[("road_edges", "A"), "size_wet_rp20"] < qa.loc[("road_edges", "A"), "size_wet_rp50"]
 
 

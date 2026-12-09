@@ -118,10 +118,11 @@ disconnection:
   network_layer: "road_edges"
   # An asset fails when its maximum flood depth reaches this (m)
   depth_threshold_m: 0.5
-  # JRC GHS-POP 2020 1 km grid, relative to paths.data
-  population_path: "population/GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.tif"
+  # JRC GHS-POP 2020 at 30 arcseconds (about 1 km) in EPSG:4326, the CRS of
+  # the hazard grid, so no reprojection is needed; relative to paths.data
+  population_path: "population/GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.tif"
   # Downloaded to paths.incoming_data/ghsl/ if population_path is missing
-  population_url: "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_POP_GLOBE_R2023A/GHS_POP_E2020_GLOBE_R2023A_54009_1000/V1-0/GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.zip"
+  population_url: "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_POP_GLOBE_R2023A/GHS_POP_E2020_GLOBE_R2023A_4326_30ss/V1-0/GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.zip"
   # JRC GHSL Urban Centre Database, relative to paths.data
   centres_path: "population/GHS_UCDB.gpkg"
   # Downloaded to paths.incoming_data/ghsl/ if centres_path is missing; the
@@ -143,8 +144,18 @@ disconnection:
   chunks: 20
   criticality_chunks: 20
 
+split:
+  # split_assets jobs per layer: each takes a run of the prepared layer's row
+  # groups (about 20,000 features each). Layers not listed get default_chunks.
+  default_chunks: 1
+  chunks:
+    road_edges: 64
+    railway_edges: 4
+
 resources:
   split_assets_mem_mb: 8000
+  # threads reading hazard raster tiles in each split_assets job
+  split_assets_threads: 4
   event_damages_mem_mb: 8000
   risk_mem_mb: 32000
   disconnection_mem_mb: 32000

@@ -23,10 +23,10 @@ import os
 import click
 import pandas as pd
 import pyarrow.parquet as pq
-import geopandas as gpd
 import pyogrio
 
 from jba_events.damage import COST_COLUMNS
+from jba_events.io import read_attributes
 from jba_events.cost_type import RULE_COLUMNS, RULES, apply_mapping, assign_cost_type, read_mapping
 from jba_events.events import OP_ID
 from jba_events.layers import layer_asset_type, layer_kind
@@ -133,7 +133,7 @@ def main(haz_path, haz_id_column, op_path, layers, asset_template, id_column, co
     report = {"layers": {}}
 
     if check_vector(errors, haz_path, [haz_id_column], "HAZ"):
-        haz_ids = gpd.read_file(haz_path, columns=[haz_id_column], ignore_geometry=True)[haz_id_column]
+        haz_ids = read_attributes(haz_path, [haz_id_column])[haz_id_column]
         # Repeated IDs are allowed: polygons sharing an ID are read as one HAZ
         report["hazs"] = int(haz_ids.nunique())
         report["haz_polygons"] = len(haz_ids)

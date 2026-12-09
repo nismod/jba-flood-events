@@ -1,62 +1,74 @@
-"""Split every asset layer on the hazard grid within one HAZ.
+"""Split one chunk of a prepared asset layer on the continental hazard grid.
 
-The script reads a window of each continental RP map once, then a bbox subset
-of each prepared asset layer. It writes one piece table per layer; see
-`jba_events.exposure.split_layer` for the columns.
+A chunk is a run of the layer's row groups: chunk k of n takes row groups
+[k * G / n, (k + 1) * G / n). See `jba_events.exposure.split_chunk` for the
+method and columns. Writes the wet pieces (sorted by HAZ) and a per-(HAZ,
+asset) summary of all pieces.
 
 Example:
 
-    python workflow/scripts/split_assets.py \
-        --haz_id 500_13_19495 --haz_path processed_data/basins/haz_500.gpkg --haz_id_column T500_ID \
+    python workflow/scripts/split_assets.py --layer road_edges --chunk 0 --n_chunks 32 \
+        --asset_path processed_data/prepared/assets/road_edges.parquet \
+        --haz_path processed_data/prepared/haz.parquet \
         --grid processed_data/prepared/hazard_grid.json \
         --rp 20 --rp_path processed_data/hazard/flrf_ud_Q20.tif ... \
-        --layer road_edges --layer railway_edges \
-        --asset_template 'processed_data/prepared/assets/{layer}.parquet' \
         --defended_path processed_data/defended_areas/defended_areas.gpkg --sop_column JBA_SoP \
         --admin_path processed_data/admin/adm1.gpkg --adm1_column shapeID \
-        --output_template 'processed_data/exposure/{layer}/haz=500_13_19495/splits.parquet'
+        --output processed_data/exposure/road_edges/part-0.parquet \
+        --summary_output processed_data/exposure_summary/road_edges/part-0.parquet
 """
 
 import logging
 import os
 
 import click
+import pyarrow.parquet as pq
 
-from jba_events.exposure import HazWindow, read_haz, split_layer
+from jba_events.exposure import split_chunk
 from jba_events.grid import HazardGrid
+from jba_events.io import read_parquet_row_groups, read_vector
 
 
 @click.command()
-@click.option("--haz_id", required=True)
-@click.option("--haz_path", required=True, type=click.Path(exists=True, dir_okay=False))
-@click.option("--haz_id_column", required=True)
+@click.option("--layer", required=True)
+@click.option("--chunk", required=True, type=int)
+@click.option("--n_chunks", required=True, type=int)
+@click.option("--asset_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--haz_path", required=True, type=click.Path(exists=True, dir_okay=False), help="From prepare_haz")
 @click.option("--grid", "grid_path", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--rp", "rps", required=True, multiple=True, type=float, help="Mapped RP, repeat in order")
 @click.option("--rp_path", "rp_paths", required=True, multiple=True, type=click.Path(exists=True), help="RP map for each --rp")
-@click.option("--layer", "layers", required=True, multiple=True)
-@click.option("--asset_template", required=True, help="Prepared asset path, with {layer}")
 @click.option("--defended_path", default=None, type=click.Path(exists=True, dir_okay=False))
 @click.option("--sop_column", default="JBA_SoP", show_default=True)
 @click.option("--admin_path", default=None, type=click.Path(exists=True, dir_okay=False))
 @click.option("--adm1_column", default=None)
-@click.option("--output_template", required=True, help="Output path, with {layer}")
-def main(haz_id, haz_path, haz_id_column, grid_path, rps, rp_paths, layers, asset_template,
-         defended_path, sop_column, admin_path, adm1_column, output_template):
+@click.option("--threads", default=1, show_default=True, type=int, help="Threads reading raster tiles")
+@click.option("--output", required=True, type=click.Path(dir_okay=False))
+@click.option("--summary_output", required=True, type=click.Path(dir_okay=False))
+def main(layer, chunk, n_chunks, asset_path, haz_path, grid_path, rps, rp_paths, defended_path, sop_column,
+         admin_path, adm1_column, threads, output, summary_output):
     if len(rps) != len(rp_paths) or list(rps) != sorted(rps):
         raise click.UsageError("Give one --rp_path per --rp, with --rp in increasing order")
+    if not 0 <= chunk < n_chunks:
+        raise click.UsageError(f"--chunk must be in 0..{n_chunks - 1}")
     grid = HazardGrid.from_json(grid_path)
-    hw = HazWindow(read_haz(haz_path, haz_id_column, haz_id), grid, rps, rp_paths)
-    logging.info("HAZ %s window: %s", haz_id, hw.window)
 
-    on_grid = not hw.window.is_empty
-    defended = hw.read_bbox(defended_path, [sop_column]) if defended_path and on_grid else None
-    admin = hw.read_bbox(admin_path, [adm1_column]) if admin_path and on_grid else None
+    n_groups = pq.ParquetFile(asset_path).num_row_groups
+    groups = range(chunk * n_groups // n_chunks, (chunk + 1) * n_groups // n_chunks)
+    assets = read_parquet_row_groups(asset_path, groups, ["id", "cost_type"])
+    logging.info("%s chunk %d of %d: row groups %s, %d features", layer, chunk, n_chunks, groups, len(assets))
 
-    for layer in layers:
-        pieces = split_layer(hw, layer, asset_template.format(layer=layer), defended, sop_column, admin, adm1_column)
-        output = output_template.format(layer=layer)
-        os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
-        pieces.to_parquet(output, index=False)
+    assets = assets.to_crs(grid.crs)
+    # HAZ polygons near the chunk; not needed if the chunk is empty
+    haz = read_vector(haz_path, bbox=tuple(assets.total_bounds), bbox_crs=grid.crs) if len(assets) else None
+    pieces, summary = split_chunk(
+        assets, layer, chunk, grid, None if haz is None else haz.to_crs(grid.crs), rps, rp_paths,
+        defended_path, sop_column, admin_path, adm1_column, threads,
+    )
+    for path in (output, summary_output):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    pieces.to_parquet(output, index=False, row_group_size=50_000)
+    summary.to_parquet(summary_output, index=False)
 
 
 if __name__ == "__main__":

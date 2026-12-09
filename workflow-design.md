@@ -5,9 +5,10 @@ or simulated (`Sim`) fluvial flood event, per hydrological accumulation zone (HA
 
 ## Principles
 
-- **Read subsets, don't clip.** Jobs read a window of the continental return
-  period (RP) maps and a bbox subset of each prepared continental asset layer.
-  Nothing is copied per HAZ.
+- **Split once, read only what's needed.** Each asset layer is split on the
+  continental grid once, in chunks of its (Hilbert-sorted) row groups. Only
+  the raster tiles under asset pieces are read. Only wet pieces are kept;
+  per-HAZ damage jobs read their HAZ's rows from them.
 - **One global grid.** All RP maps must share one grid (checked by
   `hazard_grid`). `raster_i` (column) and `raster_j` (row) are always global
   cell indices, so tables from different HAZs can be joined or concatenated.
@@ -67,12 +68,16 @@ layers, defended areas and OP file; see its README.
     prepared/hazard_grid.json                          hazard_grid: shared grid of the RP maps
     prepared/assets/{layer}.parquet                    prepare_assets: unique IDs, cost_type, grid CRS,
                                                        single-part, Hilbert-sorted, bbox covering column
-    prepared/haz_ids.txt                               select_hazs (checkpoint): HAZs with any asset
+    prepared/haz.parquet                               prepare_haz: haz_id, geometry (grid CRS), sorted, without
+                                                       null IDs or excluded types; read instead of the GeoPackage
+    exposure/{layer}/part-{chunk}.parquet              split_assets: wet asset pieces, sorted by HAZ (below)
+    exposure_summary/{layer}/part-{chunk}.parquet      split_assets: haz, id, pieces, size, pieces_wet, size_wet,
+                                                       over all pieces, wet or dry
+    prepared/haz_ids.txt                               select_hazs (checkpoint): HAZs with any wet piece
     prepared/events/{TYPE}/rp/R{nn}.parquet            events_to_parquet: event.id, op.id, rp, checked
     prepared/events/{TYPE}/years/R{nn}.parquet         events_to_parquet: event_id, region, year
     prepared/events/haz_op_links.parquet               link_haz_op: haz_id, op.id, link (within|nearest), distance_m
     prepared/events/{TYPE}_haz_event_rp.parquet        haz_event_rp: haz_id, event.id, rp (geometric mean over OPs)
-    exposure/{layer}/haz={HAZ}/splits.parquet          split_assets: one row per asset piece
     asset_event_damages/{TYPE}/{layer}/haz={HAZ}/part.parquet
                                                        event_damages: one row per (asset, adm1, event) with depth > 0
     event_losses/{TYPE}/{layer}/{haz,adm1,adm0}.parquet
@@ -80,14 +85,19 @@ layers, defended areas and OP file; see its README.
     risk/{layer}/{asset,haz,adm1,adm0}_expected_annual.parquet
     risk/{layer}/{asset,haz,adm1,adm0}_exceedance.parquet
     risk/all/{haz,adm1,adm0}_*.parquet                 risk_metrics: `risk.event_type` set; `all` sums damage over layers
-    qa/exposure_summary.csv                            qa_summary: assets, pieces and wet size per layer and HAZ
+    qa/exposure_summary.csv                            qa_summary: assets, pieces, size and wet size per layer and HAZ
     disconnection/...                                  draft population metrics and criticality (below)
 
-There are two jobs per HAZ. `split_assets` reads the raster windows once and
-splits every layer. `event_damages` handles every layer and event set.
+`split_assets` runs per layer and chunk (`split.chunks`): a chunk is a run of
+the prepared layer's row groups, so it covers a compact area. It reads the
+HAZ polygons, defended areas and admin regions near the chunk, and reads the
+raster tiles holding its pieces' cells in `resources.split_assets_threads`
+threads; the highest RP map is read first, and lower RPs only where that is
+wet. There is one `event_damages` job per HAZ with any wet piece; it handles
+every layer and event set.
 
-The `haz=` directories are Hive partitions. Each output directory reads as one
-dataset with a `haz` column:
+The `exposure` and `asset_event_damages` directories each read as one dataset
+with a `haz` column:
 
 ```python
 splits = gpd.read_parquet("processed_data/exposure/road_edges")
@@ -95,15 +105,19 @@ damages = pd.read_parquet("processed_data/asset_event_damages/Sim/road_edges")
 per_asset_event = damages.groupby(["id", "event_id"]).damage_undefended_usd.sum()
 ```
 
-### splits.parquet
+### Asset pieces (exposure/{layer}/part-{chunk}.parquet)
+
+Only pieces in a HAZ and wet at some mapped RP are kept; the summary tables
+count all pieces.
 
 | column | |
 |---|---|
-| `split_id` | piece id, unique within the HAZ; (`haz`, `split_id`) is globally unique |
+| `haz` | HAZ containing the centre of the piece's cell |
+| `split_id` | piece id, unique within the layer (chunk × 2³² + row) |
 | `id`, `cost_type` | from the asset layer |
 | `adm1` | admin-1 region containing the piece; null if none |
 | `raster_i`, `raster_j` | global grid cell |
-| `size`, `size_unit` | piece length (m), area (m2), or 1 (count) for points, in local UTM |
+| `size`, `size_unit` | piece length (m), area (m2), or 1 (count) for points, in the piece's UTM zone |
 | `sop` | standard of protection RP, the max over defended areas containing the piece; NaN if undefended |
 | `depth_rp{RP}` | mapped undefended depth for the cell at each RP |
 | `geometry` | piece geometry, in the hazard grid CRS |
@@ -126,7 +140,7 @@ whole-asset values.
 
 Damage is null for exposure-only assets (no `cost_type`), e.g. nodes.
 
-The piece-by-event table isn't stored: it is a function of `splits.parquet`
+The piece-by-event table isn't stored: it is a function of the asset pieces
 and the event RPs, and can be very large. Rebuild it for chosen events with
 `jba_events.damage.piece_event_table`.
 
@@ -181,7 +195,7 @@ OPs and the river (FLRF) maps are used. Coast HAZs. JBA's defence overtopping
 
 ## Population disconnected and detoured (draft)
 
-Inputs, set under `disconnection` in the config: JRC GHS-POP 2020 1 km
+Inputs, set under `disconnection` in the config: JRC GHS-POP 2020 30 arcsecond (EPSG:4326)
 population grid, the JRC GHSL Urban Centre Database, and a network layer
 (`road_edges`). The network is built with snkit 2.0 (prerelease, from the
 `claude/spatial-network-api-nbfu58` branch; the `network` extra).

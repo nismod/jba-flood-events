@@ -15,7 +15,7 @@ Example:
 
     python workflow/scripts/disconnection_baseline.py \
         --network processed_data/prepared/assets/road_edges.parquet \
-        --population processed_data/population/GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.tif \
+        --population processed_data/population/GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.tif \
         --centres processed_data/population/GHS_UCDB.gpkg --centre_id_column ID_UC_G0 \
         --admin_path processed_data/admin/adm1.gpkg --adm1_column shapeID --adm0_column shapeGroup \
         --network_crs ESRI:102023 --max_snap_m 5000 --node_tolerance_m 1 \
@@ -29,7 +29,6 @@ import os
 import click
 import geopandas as gpd
 import numpy as np
-from shapely.geometry import box
 
 from jba_events.disconnection import (
     KIND_CENTRE,
@@ -38,6 +37,7 @@ from jba_events.disconnection import (
     centre_sources,
     read_population_cells,
 )
+from jba_events.io import read_vector
 
 
 @click.command()
@@ -62,10 +62,13 @@ def main(network, population_path, centres_path, centre_id_column, admin_path, a
     # distance in latitude, and in longitude within about 26 degrees of the equator.
     margin = max_snap_m / 100_000
     bounds = (minx - margin, max(miny - margin, -90), maxx + margin, min(maxy + margin, 90))
-    area = gpd.GeoSeries([box(*bounds)], crs="EPSG:4326")
 
-    centres = gpd.read_file(centres_path, columns=[centre_id_column], bbox=area)
-    admin = gpd.read_file(admin_path, columns=[adm1_column, adm0_column], bbox=area) if admin_path else None
+    centres = read_vector(centres_path, columns=[centre_id_column], bbox=bounds, bbox_crs="EPSG:4326")
+    admin = (
+        read_vector(admin_path, columns=[adm1_column, adm0_column], bbox=bounds, bbox_crs="EPSG:4326")
+        if admin_path
+        else None
+    )
     cells = read_population_cells(population_path, bounds, admin, adm1_column, adm0_column)
 
     nodes, edges = blend_network(roads, cells, centres, centre_id_column, network_crs, max_snap_m, node_tolerance_m)

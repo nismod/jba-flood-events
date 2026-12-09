@@ -1,12 +1,16 @@
 
 import duckdb
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 import pytest
+import rasterio
+from affine import Affine
 from shapely.geometry import LineString, Point, box
 
 from jba_events.events import haz_event_rp_query, link_haz_op
-from jba_events.grid import HazardGrid
+from jba_events.exposure import assign_haz
+from jba_events.grid import HazardGrid, sample_cells
 from jba_events.split import piece_sizes, split_on_window
 
 
@@ -46,12 +50,34 @@ def grid():
     return HazardGrid(crs="EPSG:4326", width=100, height=60, transform=(0.01, 0, 10.0, 0, -0.01, 1.0))
 
 
-def test_window_and_mask(grid):
+def test_window_and_haz_by_cell_centre(grid):
     window = grid.window_for_bounds((10.103, 0.5, 10.2, 0.6))
     assert (window.col_off, window.row_off, window.width, window.height) == (10, 40, 10, 10)
-    mask = window.mask([box(10.0, 0.0, 10.155, 1.0)])
-    # centres at x = 10.105 .. 10.195; only those < 10.155 are inside
-    assert mask[0].tolist() == [True] * 5 + [False] * 5
+    haz = gpd.GeoDataFrame(
+        {"haz_id": ["W", "E"]}, geometry=[box(10.0, 0.0, 10.15, 1.0), box(10.15, 0.0, 11.0, 1.0)], crs="EPSG:4326"
+    )
+    # centres at x = 10.105 .. 10.195; those < 10.15 are in W
+    x, y = grid.cell_centres(np.arange(10, 20), np.full(10, 40))
+    assert assign_haz(x, y, haz).tolist() == ["W"] * 5 + ["E"] * 5
+    # a centre exactly on the shared edge goes to the first HAZ only
+    assert assign_haz(np.array([10.15]), np.array([0.5]), haz).tolist() == ["W"]
+
+
+def test_sample_cells_reads_only_requested_cells(tmp_path):
+    data = np.arange(600 * 700, dtype=np.float32).reshape(600, 700)
+    data[5, 5] = -9999
+    path = tmp_path / "depth.tif"
+    with rasterio.open(
+        path, "w", driver="GTiff", width=700, height=600, count=1, dtype="float32", crs="EPSG:4326",
+        transform=Affine(0.01, 0, 0, 0, -0.01, 6), nodata=-9999, tiled=True, blockxsize=256, blockysize=256,
+    ) as dst:
+        dst.write(data, 1)
+    i = np.array([0, 699, 300, 5, 300])
+    j = np.array([0, 599, 300, 5, 10])
+    out = sample_cells(path, i, j)
+    expected = data[j, i].copy()
+    expected[3] = 0  # nodata
+    np.testing.assert_array_equal(out, expected)
 
 
 def test_split_lines_conserve_length_and_partition(grid):
@@ -80,3 +106,12 @@ def test_split_polygons(grid):
     sizes = piece_sizes(pieces, "polygon")
     # about 5.5 km x 2.2 km near the equator
     assert sizes.sum() == pytest.approx(0.05 * 0.02 * 111_320**2, rel=0.01)
+
+
+def test_piece_sizes_use_each_pieces_utm_zone():
+    # two 0.01 degree lines at the equator, about 1113 m each, in UTM zones 33 and 37
+    lines = gpd.GeoDataFrame(
+        geometry=[LineString([(12.0, 0.1), (12.01, 0.1)]), LineString([(36.0, -0.1), (36.01, -0.1)])], crs="EPSG:4326"
+    )
+    sizes = piece_sizes(lines, "line")
+    assert sizes.tolist() == pytest.approx([1113.2, 1113.2], rel=1e-3)

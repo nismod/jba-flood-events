@@ -17,17 +17,17 @@ import logging
 import os
 
 import click
-import geopandas as gpd
 import pandas as pd
 
 from jba_events.damage import ASSET_EVENT_VALUES
+from jba_events.io import read_attributes
 from jba_events.sql import connect, copy_to_parquet, ident, read_haz_partitions
 
 
 def read_adm_lookup(admin_path, adm1_column, adm0_column) -> pd.DataFrame:
     if not admin_path:
         return pd.DataFrame({"adm1": pd.Series(dtype=str), "adm0": pd.Series(dtype=str)})
-    table = gpd.read_file(admin_path, columns=[adm1_column, adm0_column], ignore_geometry=True)
+    table = read_attributes(admin_path, [adm1_column, adm0_column])
     table = table.rename(columns={adm1_column: "adm1", adm0_column: "adm0"}).astype(str)
     return table.drop_duplicates("adm1")
 

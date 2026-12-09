@@ -129,14 +129,26 @@ def _split_polygons(features: gpd.GeoDataFrame, window: GridWindow) -> gpd.GeoDa
 
 
 def piece_sizes(pieces: gpd.GeoDataFrame, kind: str) -> pd.Series:
-    """Length (m), area (m2) or count (1) per piece, in a local UTM CRS."""
+    """Length (m), area (m2) or count (1) per piece.
+
+    Lengths and areas are measured in the UTM zone of each piece, so pieces
+    spread over a continent are each measured accurately.
+    """
     if kind == "point":
         return pd.Series(1.0, index=pieces.index)
+    sizes = pd.Series(np.nan, index=pieces.index, dtype=float)
     if pieces.empty:
-        return pd.Series([], index=pieces.index, dtype=float)
-    utm = pieces.estimate_utm_crs()
-    projected = pieces.geometry.to_crs(utm)
-    return projected.length if kind == "line" else projected.area
+        return sizes
+    lonlat = pieces.geometry.to_crs("EPSG:4326")
+    centre = shapely.centroid(lonlat.values)
+    lon, lat = shapely.get_x(centre), shapely.get_y(centre)
+    zone = np.clip(np.floor((lon + 180) / 6).astype(int) + 1, 1, 60)
+    epsg = np.where(lat >= 0, 32600, 32700) + zone
+    for code in np.unique(epsg):
+        rows = epsg == code
+        projected = lonlat[rows].to_crs(int(code))
+        sizes[rows] = projected.length.to_numpy() if kind == "line" else projected.area.to_numpy()
+    return sizes
 
 
 def representative_points(pieces: gpd.GeoDataFrame, kind: str) -> gpd.GeoSeries:
