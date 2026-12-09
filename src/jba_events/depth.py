@@ -47,34 +47,34 @@ def event_depths(
     """Depth for each cell (rows) and event (columns).
 
     depths: (n_cells, n_rps) mapped depths; first_wet, z from `zero_depth_rp`.
-    event_rp: (n_events,) event return periods.
+    event_rp: (n_events,) event return periods, or (n_cells, n_events) when the
+    RP differs by cell, e.g. the effective RP behind a defence. RPs of 0 are dry.
     """
     rps = np.asarray(rps, dtype=float)
-    event_rp = np.minimum(np.asarray(event_rp, dtype=float), rps[-1])
-    # u: index of the mapped RP at or above each event RP
-    u = np.searchsorted(rps, event_rp, side="left")  # (n_events,)
-    u = np.minimum(u, len(rps) - 1)
-
     n_cells = depths.shape[0]
-    d_u = depths[:, u]  # (n_cells, n_events)
-    r_u = rps[u][None, :]
+    event_rp = np.asarray(event_rp, dtype=float)
+    if event_rp.ndim == 1:
+        event_rp = event_rp[None, :]
+    event_rp = np.broadcast_to(np.minimum(event_rp, rps[-1]), (n_cells, event_rp.shape[1]))
+    # u: index of the mapped RP at or above each event RP
+    u = np.minimum(np.searchsorted(rps, event_rp, side="left"), len(rps) - 1)  # (n_cells, n_events)
+
+    d_u = np.take_along_axis(depths, u, axis=1)
+    r_u = rps[u]
 
     # lower knot: the zero-depth point in the first wet bin, else the mapped RP below
-    in_first_bin = u[None, :] == first_wet[:, None]
+    in_first_bin = u == first_wet[:, None]
     r_below = np.concatenate([[np.nan], rps[:-1]])[u]
-    d_below = np.where(u > 0, depths[:, np.maximum(u - 1, 0)], 0.0)
-    r_l = np.where(in_first_bin, z[:, None], r_below[None, :])
+    d_below = np.where(u > 0, np.take_along_axis(depths, np.maximum(u - 1, 0), axis=1), 0.0)
+    r_l = np.where(in_first_bin, z[:, None], r_below)
     d_l = np.where(in_first_bin, 0.0, d_below)
 
-    log_rp = np.log(event_rp)[None, :]
     with np.errstate(divide="ignore", invalid="ignore"):
-        factor = (log_rp - np.log(r_l)) / (np.log(r_u) - np.log(r_l))
+        factor = (np.log(event_rp) - np.log(r_l)) / (np.log(r_u) - np.log(r_l))
     factor = np.clip(np.nan_to_num(factor, nan=1.0), 0.0, 1.0)
     out = d_l + (d_u - d_l) * factor
 
     # dry below the zero-depth RP, and in bins below the first wet RP
-    dry = (event_rp[None, :] <= z[:, None]) | (u[None, :] < first_wet[:, None])
+    dry = (event_rp <= z[:, None]) | (u < first_wet[:, None])
     out[dry] = 0.0
-    out = np.maximum(out, 0.0)
-    assert out.shape == (n_cells, len(event_rp))
-    return out
+    return np.maximum(out, 0.0)

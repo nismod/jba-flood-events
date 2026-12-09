@@ -119,10 +119,10 @@ whole-asset values.
 | `id`, `adm1` | asset and admin-1 region |
 | `event_id`, `rp` | event and its RP in this HAZ |
 | `max_depth_m` | deepest interpolated undefended depth over the asset's pieces |
-| `max_depth_defended_m` | the same, ignoring pieces protected in this event |
+| `max_depth_defended_m` | the same, at each piece's effective RP behind its defence |
 | `exposed_size`, `exposed_size_defended` | flooded length, area or count |
 | `damage_undefended_usd` | sum of size × unit cost × damage fraction |
-| `damage_defended_usd` | the same, with protected pieces at zero |
+| `damage_defended_usd` | the same, at the defended depths |
 
 Damage is null for exposure-only assets (no `cost_type`), e.g. nodes.
 
@@ -152,8 +152,9 @@ the first RP with depth > 0. The zero-depth RP z is the HORP
 for rp ≤ z, log-linear from (z, 0) to (r_f, d_f), log-linear between later
 mapped RPs, and d_n for rp ≥ r_n.
 
-**Defended.** Depth (and damage) is zero when the event RP ≤ the piece's SoP,
-otherwise it's the undefended value.
+**Defended.** No flooding when the event RP ≤ the piece's SoP. Above it,
+depth is interpolated at the effective RP from JBA's flow growth curve
+(`jba_events.defences`, shape `defended.growth_curve_k`); see the README.
 
 **Risk.** The Sim set represents `risk.years` years (10,000) in each JBA
 region. Expected annual damage is the sum of event losses divided by the
@@ -172,10 +173,8 @@ OPs and the river (FLRF) maps are used. Coast HAZs. JBA's defence overtopping
 **Differences from the JBA model.** These follow the JBA Global Flood Model
 2020 technical report, except:
 
-- *Defences.* JBA treats an event above the SoP with an empirical growth
-  curve that gives a lower effective RP (e.g. 200-yr flow behind a 50-yr
-  defence acts as 12.5-yr; report p.36, Table 3). Here such a piece takes the
-  full undefended depth, which overstates defended damage.
+- *Defences.* JBA's growth curve parameters aren't published; the shape
+  used here was fitted to the report's Table 3 (within about 2%).
 - *Absent OPs.* The geometric mean uses only the HAZ's OPs present in the
   event (OPs below RP 2 aren't listed). The report doesn't say how absent OPs
   count.

@@ -57,7 +57,9 @@ def main(network, population_path, centres_path, centre_id_column, admin_path, a
     os.makedirs(output_dir, exist_ok=True)
     roads = gpd.read_parquet(network, columns=["id", "geometry"])
     minx, miny, maxx, maxy = roads.to_crs("EPSG:4326").total_bounds
-    # population cells up to the snap distance beyond the network are counted (as too far)
+    # population cells up to the snap distance beyond the network are counted (as too far).
+    # Metres to degrees, roughly: 1/100,000 degree per metre is a little more than the snap
+    # distance in latitude, and in longitude within about 26 degrees of the equator.
     margin = max_snap_m / 100_000
     bounds = (minx - margin, max(miny - margin, -90), maxx + margin, min(maxy + margin, 90))
     area = gpd.GeoSeries([box(*bounds)], crs="EPSG:4326")
@@ -70,7 +72,7 @@ def main(network, population_path, centres_path, centre_id_column, admin_path, a
     del roads
     sources = centre_sources(nodes, centres, centre_id_column)
     if sources.empty:
-        raise ValueError("No urban centre is on or within the snap distance of the network")
+        raise click.ClickException("No urban centre is on or within the snap distance of the network")
     baseline = build_baseline(nodes, edges.drop(columns="geometry"), sources)
 
     baseline.to_parquet(os.path.join(output_dir, "nodes.parquet"), index=False)

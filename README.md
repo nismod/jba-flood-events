@@ -31,149 +31,106 @@ synthetic dataset.
 
 ## Method notes
 
-The input is mainly a set of observation points (OP) and for each OP we have
-10,000-years of return period data. More specifically:
+The method follows the JBA Global Flood Model 2020 technical report
+(`global_2021/JBA_GlobalFloodModel2020TechnicalReport.pdf`; page numbers
+below refer to it). The inputs are:
 
-- observation points, separately for fluvial and pluvial flooding, which are the
-  locations of event observations
-- events, which have an event ID linked to one or more observation points, with
-  a return period value for each of those points
-- return period maps for a set of fixed return periods, which give flood depths
-  across the whole region
-- hydrological accumulation zones (HAZ) within which flooding is likely to be
-  homogenous, used to link observation points to their surrounding area
+- river observation points (OPs), where event severity is recorded
+- events: for the simulated set (`Sim`), 10,000 years of synthetic events in
+  each of 16 independently modelled regions; for the observed set (`Obs`),
+  historical events. Each event lists the return period (RP) at each OP it
+  affects (OPs below RP 2 aren't listed).
+- undefended river flood depth maps at RPs 20, 50, 100, 200, 500 and 1500
+- hydrological accumulation zones (HAZs): sub-catchments within which an
+  event's RP is taken to be uniform
+- defended areas, each with a standard of protection (SoP) in years
 
-The first step is to associate the flood depths at the locations of each OP. For
-that we refer to the return period flood maps. From JBA’s technical note these
-are the steps we need to follow to create the (return period, flood depth) value
-are each OP for all event sets:
+### Event return period per HAZ
 
-- The definition of hazard events include – all related OPs with return periods
-  greater than two years, and at least one OP with return period of at least 10
-  years.
+An OP inside a HAZ is linked to it. A HAZ with no OP inside takes the OP
+nearest its boundary within 100 km; otherwise it isn't at risk (p.33-35).
+The event RP for a HAZ is the geometric mean of the RPs of its OPs in that
+event (p.35). The report doesn't say how OPs missing from an event should
+count; here the mean is over the OPs present.
 
-- There is something called a Hazard Onset Return Period (HORP), which is the
-  minimum return period for assuming the onset of inundation. The default JBA
-  view is that a river begins flowing out of bank at return periods in excess of
-  two years. The lowest mapped return period in JBA's Global Flood Map is 20
-  years. Exposure points inundated by the 20-year flood (and by definition not
-  the 2-year, in-bank flow) are therefore assumed to begin inundating in the
-  11-year flood. This is the default value of the HORP parameter. This parameter
-  can be changed by the user to reflect their knowledge of their exposure, or to
-  test sensitivity of losses to the assumption. So basically, they assume that
-  flood depth = 0 at return periods ≤ 11 years. The workflow uses this
-  default (`hazard.horp` in `workflow/config.yaml`).
+### Flood depth
 
-- The assigned flood depth ($d_{y}$) at an OP for any given return period ($r_{y}$), is
-  estimated by intersecting at OP with return period flood maps and then using
-  Equation (1) to interpolate between any two flood depths ($d_{l},d_{u}$) between
-  return periods ($r_{l},r_{u}$) from the set $r$ ∈ (2,20,50,100,200,500,1500).
+Each asset is split on the flood map grid, and each piece takes the depths
+of its cell. For a cell with mapped RPs $r_1 < \dots < r_n$ and depths
+$d_1, \dots, d_n$, let $r_f$ be the first mapped RP with depth > 0. Flooding
+starts at the onset RP $z$ (p.37, p.44):
 
-```latex
-$$
-d_{y} = \left\{
-  \begin{array}{ c l }
-    0 & \quad \textrm{if } r_{y} \leq 2 \\
-    d_{l} + \left( d_{u} - d_{l} \right) \frac{\log{r_{y}} - \log{r_{l}}}{\log{r_{u}} - \log{r_{l}}} & \quad \textrm{if } r_{l} < r_{y} \leq r_{u}, \forall r_{l}, r_{u} \in \mathbf{r} \\
-    d_{max} & \quad \textrm{if } r_{y} > r_{max}
-  \end{array}
-\right.
-$$
-```
+- $z$ is the hazard onset return period (HORP, 11 years by default:
+  `hazard.horp`) if $r_f = r_1$, the lowest mapped RP. JBA takes 11 as the
+  mean of bank-full flow (RP 2) and the lowest map (RP 20).
+- Otherwise $z$ is the mean of $r_f$ and the mapped RP below it, e.g. 35 for
+  a cell first wet at RP 50.
+
+The depth for an event with RP $r$ is interpolated linearly in $\log r$:
 
 $$
-d_{y} = \left\lbrace
-  \begin{array}{ c l }
-    0 & \quad \textrm{if } r_{y} \leq 2 \\
-    d_{l} + \left( d_{u} - d_{l} \right) \frac{\log{r_{y}} - \log{r_{l}}}{\log{r_{u}} - \log{r_{l}}} & \quad \textrm{if } r_{l} < r_{y} \leq r_{u}, \forall r_{l}, r_{u} \in \mathbf{r} \\
-    d_{max} & \quad \textrm{if } r_{y} > r_{max}
+d(r) = \left\lbrace
+  \begin{array}{ l l }
+    0 & \textrm{if } r \leq z \\
+    d_l + \left( d_u - d_l \right) \dfrac{\log r - \log r_l}{\log r_u - \log r_l} & \textrm{if } r_l < r \leq r_u \\
+    d_n & \textrm{if } r > r_n
   \end{array}
 \right.
 $$
 
+where $r_u$ is the next mapped RP at or above $r$ and $r_l$ the one below,
+except that in the first wet interval the lower point is $(z, 0)$.
 
-The above assumes that the flood depth > 0 when the OP’s are intersected with
-the return period maps.
+### Defences
 
-If that is not the case, then the first return period at which flood depth > 0
-is taken along with the return period map value below it, and it is assumed that
-the lowest return period for flood depth = 0 is the mean of the two values.
-Example: if at an OP the first return period with flood depth greater than 0
-corresponds to 50-years, then flood depth = 0 is assumed for a return period of
-35 – the mean of 20 and 50.
+A piece inside a defended area takes the highest SoP of the areas covering
+it. The defended view follows p.35-37:
 
-Once we have the (return period, flood depth) values for each OP for each event
-we will then need to create spatial footprints for the flood events to link to
-points, lines and areas of interest.
+- If the event RP is at or below the SoP, the defence holds: no flooding.
+- Above the SoP, water overtops the defence. Its effective RP $r'$ is read
+  from a flow growth curve, and the depth is interpolated at $r'$ as above,
+  so an effective RP below the onset RP still gives no flooding.
 
-The process outlined in the JBA technical description is as following:
+JBA's growth curve is a Generalised Logistic distribution of annual maximum
+flow, scaled so the median (2-year) flow has growth factor 1:
+$x(T) = 1 + \frac{\beta}{k} \left( 1 - (T-1)^{-k} \right)$. The effective RP
+is the one whose growth above the median equals the event's growth above the
+SoP, $x(r') - 1 = x(r) - x(\textrm{SoP})$, which gives
 
-The OPs can be linked to Hydrological Accumulation Zones (HAZ), which provide
-geographic areas for the purpose of transferring observation point event
-severities to exposure points (EP). Exposure points are attributed with the IDs
-of the HAZ polygon that contains them and all OPs within the HAZ. HAZ polygons
-are boundaries of hydrological sub-catchments that are capped in size. It is
-assumed that the return period for an event is approximately homogenous
-throughout a given HAZ; therefore, they are a convenient way to transfer event
-severities from river and precipitation gauges (OPs) to exposure points.
+$$
+r' = 1 + \left( 1 + (r-1)^{-k} - (\textrm{SoP}-1)^{-k} \right)^{-1/k}
+$$
 
-There will be several possibilities of OP, EP, HAZ intersections and
-combinations.
+$\beta$ cancels. The report doesn't publish the fitted parameters, so the
+shape $k = -0.163$ (`defended.growth_curve_k`) was fitted to the report's
+Table 3; it reproduces all ten of its examples to within about 2%. For
+example, a 200-year flow behind a 50-year defence acts as a 12.5-year flow,
+and behind a 100-year defence as a 5-year flow, which is below the onset RP,
+so it floods nothing. SoPs below 2 years leave the RP unchanged.
 
-- If 1 HAZ has only one OP, then all EPs are assigned the return period of the
-  OP.
+The report notes that probabilistic defence failure isn't modelled (p.45),
+and neither is it here.
 
-- If 1 HAZ has multiple OPs, then the EPs are assigned the geometric mean of all
-  OP return period values.
+### Damage and risk
 
-- When there is no OP in a HAZ that contains EPs, event severity is taken from
-  the OP closest to the HAZ border within a configurable distance. If no OPs are
-  within this distance for a given flood type, the exposure point is considered
-  not at risk from that flood type.
+Damage is the flooded size of each piece (length, area or count) times the
+unit cost times the damage fraction at its depth, summed to the asset per HAZ
+and admin-1 region. Unit costs and damage curves come from Nirandjan et
+al. (2024), as chosen in `workflow/vulnerability_mapping.csv`.
 
-- The value of 100km is chosen for river flood based on the assumption that
-  catchments might be similar within 100km.
+Expected annual damage is the sum of `Sim` event damages over the 10,000
+simulated years. Exceedance values are computed per JBA region, on the totals
+of each simulated year (`start.year` in the event info files), because the
+regions are modelled independently. See `workflow-design.md` for details.
 
-- 99% of HAZs are joined to a surface water OP within the default distance. The
-  default search distance for precipitation intensity is 1,000km. In practice
-  most OPs are not joined over such a long distance - 1,000km is used to capture
-  offshore islands, long peninsulas or similar. The 1,000km limit also ensures
-  that rainfall events are not transferred unreasonably across oceans to remote
-  islands, where there is explicitly no GFES coverage.
+### Not modelled
 
-- Where an EP is not located within a HAZ geographic area for RP transfer, it is
-  not analysed.
-
-From JBA technical notes EP is a point but for us the method has to be extended
-to points, lines and areas of assets. I think the best way to do this would be
-to do the following.
-
-- Select the potential EP as the centroids of the flood map raster grid cells
-  with at least 1 value of flood depth > 0 extracted across all the return
-  period maps.
-
-- For a point asset within the raster grid, the same (return period, flood
-  depth) tuple-list is then applied.
-
-- For a line asset the tuple-list (return period, flood depth, length
-  intersected) is created, where the length intersected has to be estimated only
-  once as it is the length of the line segment intersecting with the grid
-  geometry (square).
-
-- For a polygon asset the tuple-list (return period, flood depth, area
-  intersected) is created, where the area intersected has to be estimated only
-  once as it is the area of the polygon intersecting with the grid geometry
-  (square).
-
-- Given a set of assets, split them along the raster grid and find the grid cell
-  indices for each point or piece of line or polygon.
-
-- Merge these against the potential EP with at least one value of flood depth >
-  0 to give the actual set of EP (where there is both some hazard and some
-  asset)
-
-- For each EP generate the (return period, flood depth) tuple-list across all
-  events by applying the steps above.
+- Surface water (pluvial) flooding and rivers with catchments under
+  500 km², which JBA models with separate surface water maps and OPs (p.19,
+  p.37). Only river OPs and river maps are used, so losses are lower than in
+  the full JBA model.
+- Coast HAZs (`haz.exclude_types`).
+- Defence failure below the SoP.
 
 ## Implementation
 

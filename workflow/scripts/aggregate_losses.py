@@ -17,23 +17,17 @@ import logging
 import os
 
 import click
-import duckdb
+import geopandas as gpd
 import pandas as pd
-import pyogrio
 
-VALUES = ["exposed_size", "exposed_size_defended", "damage_undefended_usd", "damage_defended_usd"]
-
-
-def asset_events_relation(directory: str) -> str:
-    """DuckDB table expression for a directory of `haz=*/part.parquet` files."""
-    pattern = os.path.join(directory, "haz=*", "*.parquet").replace("'", "''")
-    return f"read_parquet('{pattern}', hive_partitioning = true, hive_types_autocast = false)"
+from jba_events.damage import ASSET_EVENT_VALUES
+from jba_events.sql import connect, copy_to_parquet, ident, read_haz_partitions
 
 
 def read_adm_lookup(admin_path, adm1_column, adm0_column) -> pd.DataFrame:
     if not admin_path:
         return pd.DataFrame({"adm1": pd.Series(dtype=str), "adm0": pd.Series(dtype=str)})
-    table = pyogrio.read_dataframe(admin_path, columns=[adm1_column, adm0_column], read_geometry=False)
+    table = gpd.read_file(admin_path, columns=[adm1_column, adm0_column], ignore_geometry=True)
     table = table.rename(columns={adm1_column: "adm1", adm0_column: "adm0"}).astype(str)
     return table.drop_duplicates("adm1")
 
@@ -45,11 +39,10 @@ def read_adm_lookup(admin_path, adm1_column, adm0_column) -> pd.DataFrame:
 @click.option("--adm0_column", default=None)
 @click.option("--output_dir", required=True, type=click.Path(file_okay=False))
 def main(asset_events, admin_path, adm1_column, adm0_column, output_dir):
-    os.makedirs(output_dir, exist_ok=True)
-    con = duckdb.connect()
+    con = connect()
     con.register("adm_lookup", read_adm_lookup(admin_path, adm1_column, adm0_column))
-    source = asset_events_relation(asset_events)
-    sums = ", ".join(f"sum({v}) AS {v}" for v in VALUES)
+    source = read_haz_partitions(asset_events)
+    sums = ", ".join(f"sum({ident(v)}) AS {ident(v)}" for v in ASSET_EVENT_VALUES)
 
     queries = {
         "haz": f"SELECT haz, event_id, {sums} FROM {source} GROUP BY haz, event_id ORDER BY haz, event_id",
@@ -63,8 +56,8 @@ def main(asset_events, admin_path, adm1_column, adm0_column, output_dir):
             GROUP BY l.adm0, event_id ORDER BY l.adm0, event_id""",
     }
     for level, query in queries.items():
-        output = os.path.join(output_dir, f"{level}.parquet").replace("'", "''")
-        con.sql(f"COPY ({query}) TO '{output}' (FORMAT parquet)")
+        output = os.path.join(output_dir, f"{level}.parquet")
+        copy_to_parquet(con, query, output)
         logging.info("Wrote %s", output)
 
 

@@ -179,7 +179,7 @@ def make_dataset(root):
         )
 
     with open(os.path.join(root, "config.json"), "w") as fh:
-        json.dump({"paths": {"incoming_data": os.path.join(root, "incoming_data"), "data": data, "figures": "figures", "results": "results"}}, fh)
+        json.dump({"paths": {"incoming_data": os.path.join(root, "incoming_data"), "data": data}}, fh)
     return data
 
 

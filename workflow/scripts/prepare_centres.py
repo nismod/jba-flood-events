@@ -13,7 +13,7 @@ ID, main name, country, 2025 population and geometry.
 import logging
 
 import click
-import pyogrio
+import geopandas as gpd
 
 from jba_events.io import write_gpkg
 
@@ -30,8 +30,7 @@ KEEP = {
 @click.option("--layer", required=True)
 @click.option("--output", required=True, type=click.Path(dir_okay=False))
 def main(ucdb, layer, output):
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    centres = pyogrio.read_dataframe(ucdb, layer=layer)
+    centres = gpd.read_file(ucdb, layer=layer)
     centres.columns = [c.lstrip("\ufeff") if c != centres.geometry.name else c for c in centres.columns]
     missing = sorted(set(KEEP) - set(centres.columns))
     if missing:
@@ -42,4 +41,5 @@ def main(ucdb, layer, output):
 
 
 if __name__ == "__main__":
+    logging.basicConfig(format="%(asctime)s %(filename)s %(message)s", level=logging.INFO)
     main()

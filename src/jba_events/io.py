@@ -5,7 +5,6 @@ import shutil
 import tempfile
 
 import geopandas as gpd
-import pyogrio
 
 
 def write_gpkg(df: gpd.GeoDataFrame, path: str, layer: str):
@@ -18,7 +17,7 @@ def write_gpkg(df: gpd.GeoDataFrame, path: str, layer: str):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         local = os.path.join(tmp, os.path.basename(path))
-        pyogrio.write_dataframe(df, local, layer=layer, driver="GPKG")
+        df.to_file(local, layer=layer, driver="GPKG")
         partial = path + ".part"
         shutil.copyfile(local, partial)
         os.replace(partial, path)

@@ -1,8 +1,8 @@
 """Population disconnected and detoured per event, for one chunk of an event set.
 
 An asset fails in an event if its maximum flood depth reaches `--threshold_m`.
-The undefended case uses the undefended depth; the defended case ignores
-pieces protected by a standard of protection at or above the event RP.
+The undefended case uses the undefended depth; the defended case uses the
+depth at each piece's effective RP behind its defence (`max_depth_defended_m`).
 
 Output rows: event_id, protection (undefended|defended), adm1, adm0,
 population_disconnected, population_detoured, detour_person_km. Only regions
@@ -21,13 +21,12 @@ import logging
 import os
 
 import click
-import duckdb
 import pandas as pd
 
-from jba_events.disconnection import RouteNetwork
+from jba_events.disconnection import IMPACT_VALUES, RouteNetwork
+from jba_events.sql import connect, read_haz_partitions
 
-VALUES = ["population_disconnected", "population_detoured", "detour_person_km"]
-COLUMNS = ["event_id", "protection", "adm1", "adm0", *VALUES]
+COLUMNS = ["event_id", "protection", "adm1", "adm0", *IMPACT_VALUES]
 
 
 @click.command()
@@ -39,12 +38,11 @@ COLUMNS = ["event_id", "protection", "adm1", "adm0", *VALUES]
 @click.option("--output", required=True, type=click.Path(dir_okay=False))
 def main(baseline_dir, asset_events, threshold_m, chunk, n_chunks, output):
     network = RouteNetwork.from_baseline(baseline_dir)
-    pattern = os.path.join(asset_events, "haz=*", "*.parquet").replace("'", "''")
-    failed = duckdb.sql(
+    failed = connect().sql(
         f"""
-        SELECT event_id, id, max(max_depth_defended_m) >= {threshold_m} AS fails_defended
-        FROM read_parquet('{pattern}')
-        WHERE hash(event_id) % {n_chunks} = {chunk} AND max_depth_m >= {threshold_m}
+        SELECT event_id, id, max(max_depth_defended_m) >= {float(threshold_m)} AS fails_defended
+        FROM {read_haz_partitions(asset_events)}
+        WHERE hash(event_id) % {int(n_chunks)} = {int(chunk)} AND max_depth_m >= {float(threshold_m)}
         GROUP BY event_id, id
         ORDER BY event_id
         """
@@ -69,9 +67,9 @@ def main(baseline_dir, asset_events, threshold_m, chunk, n_chunks, output):
     if frames:
         out = pd.concat(frames, ignore_index=True)[COLUMNS]
     else:
-        out = pd.DataFrame({c: pd.Series(dtype=float if c in VALUES else object) for c in COLUMNS})
+        out = pd.DataFrame({c: pd.Series(dtype=float if c in IMPACT_VALUES else object) for c in COLUMNS})
         out["event_id"] = out["event_id"].astype(failed.event_id.dtype)
-    os.makedirs(os.path.dirname(output), exist_ok=True)
+    os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
     out.to_parquet(output, index=False)
     logging.info("Wrote %d rows to %s", len(out), output)
 

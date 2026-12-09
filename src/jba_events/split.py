@@ -15,33 +15,11 @@ from snail.core.intersections import split_linestring
 
 from jba_events.grid import GridWindow
 
-GEOMETRY_KINDS = {
-    "edges": "line",
-    "nodes": "point",
-    "polygons": "polygon",
-}
-
 ALLOWED_TYPES = {
     "line": {"LineString", "MultiLineString"},
     "point": {"Point", "MultiPoint"},
     "polygon": {"Polygon", "MultiPolygon"},
 }
-
-
-def layer_kind(layer: str) -> str:
-    """Geometry kind from a layer name such as `road_edges` or `airport_field_polygons`."""
-    suffix = layer.rsplit("_", 1)[-1]
-    try:
-        return GEOMETRY_KINDS[suffix]
-    except KeyError:
-        raise ValueError(
-            f"Layer '{layer}' must end in one of {sorted(GEOMETRY_KINDS)}"
-        ) from None
-
-
-def layer_asset_type(layer: str) -> str:
-    """Asset type, used to find damage curves, e.g. `road_edges` -> `road`."""
-    return layer.rsplit("_", 1)[0]
 
 
 def check_geometry_types(gdf: gpd.GeoDataFrame, kind: str, name: str = ""):

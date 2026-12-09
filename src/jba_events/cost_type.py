@@ -158,10 +158,23 @@ def apply_mapping(cost_type: pd.Series, layer: str, mapping: pd.DataFrame) -> pd
     unmapped = sorted(present - set(rows.cost_type))
     if unmapped:
         raise ValueError(f"{layer}: cost_types {unmapped} have no row in the vulnerability mapping")
-    blank = rows.curve_id.fillna("").astype(str).str.strip() == ""
-    exposure_only = set(rows.loc[blank, "cost_type"])
-    return cost_type.where(~cost_type.isin(exposure_only), None)
+    return cost_type.where(cost_type.isin(set(costed(rows).cost_type)), None)
+
+
+MAPPING_COLUMNS = ["layer", "cost_type", "curve_id", "cost_id", "cost_statistic"]
 
 
 def read_mapping(path) -> pd.DataFrame:
-    return pd.read_csv(path, dtype=str, keep_default_na=False)
+    """The vulnerability mapping CSV, as strings with blanks for empty cells, checked."""
+    mapping = pd.read_csv(path, dtype=str, keep_default_na=False)
+    missing = sorted(set(MAPPING_COLUMNS) - set(mapping.columns))
+    if missing:
+        raise ValueError(f"{path}: missing columns {missing}")
+    if mapping.duplicated(["layer", "cost_type"]).any():
+        raise ValueError(f"{path}: repeated (layer, cost_type) rows")
+    return mapping
+
+
+def costed(mapping: pd.DataFrame) -> pd.DataFrame:
+    """Rows of the mapping with a damage curve; the rest are exposure-only."""
+    return mapping[mapping.curve_id.fillna("").astype(str).str.strip() != ""]

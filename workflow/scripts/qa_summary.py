@@ -15,8 +15,10 @@ import logging
 import os
 
 import click
-import duckdb
 import pandas as pd
+
+from jba_events.exposure import depth_column
+from jba_events.sql import connect, ident, literal, read_haz_partitions
 
 
 @click.command()
@@ -25,21 +27,21 @@ import pandas as pd
 @click.argument("layer_dirs", nargs=-1, required=True)
 def main(rps, output, layer_dirs):
     wet = ", ".join(
-        f"sum(CASE WHEN \"depth_rp{rp:g}\" > 0 THEN size ELSE 0 END) AS \"size_wet_rp{rp:g}\"" for rp in rps
+        f"sum(CASE WHEN {ident(depth_column(rp))} > 0 THEN size ELSE 0 END) AS {ident(f'size_wet_rp{rp:g}')}"
+        for rp in rps
     )
+    con = connect()
     frames = []
     for item in layer_dirs:
         layer, directory = item.split("=", 1)
-        pattern = os.path.join(directory, "haz=*", "*.parquet").replace("'", "''")
         frames.append(
-            duckdb.sql(
+            con.sql(
                 f"""
-                SELECT '{layer}' AS layer, haz, any_value(size_unit) AS size_unit,
+                SELECT {literal(layer)} AS layer, haz, any_value(size_unit) AS size_unit,
                     count(DISTINCT id) AS assets, count(*) AS pieces, sum(size) AS size,
                     sum(CASE WHEN sop IS NOT NULL AND NOT isnan(sop) THEN size ELSE 0 END) AS size_defended,
                     {wet}
-                FROM read_parquet('{pattern}', hive_partitioning = true, hive_types_autocast = false,
-                                  union_by_name = true)
+                FROM {read_haz_partitions(directory)}
                 GROUP BY haz ORDER BY haz
                 """
             ).df()

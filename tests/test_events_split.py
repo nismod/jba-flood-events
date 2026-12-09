@@ -1,10 +1,11 @@
 
+import duckdb
 import geopandas as gpd
 import pandas as pd
 import pytest
 from shapely.geometry import LineString, Point, box
 
-from jba_events.events import haz_event_rp, link_haz_op
+from jba_events.events import haz_event_rp_query, link_haz_op
 from jba_events.grid import HazardGrid
 from jba_events.split import piece_sizes, split_on_window
 
@@ -26,8 +27,16 @@ def test_link_haz_op_within_nearest_and_unlinked():
 
 def test_haz_event_rp_geometric_mean():
     links = pd.DataFrame({"haz_id": ["A", "A", "B"], "op.id": [1, 2, 3]})
-    events = pd.DataFrame({"event.id": [7, 7, 7], "op.id": [1, 2, 3], "rp": [10.0, 1000.0, 50.0]})
-    out = haz_event_rp(events, links).set_index("haz_id")
+    # OP 4 isn't linked to any HAZ; OP 2 is absent from event 8, so only OP 1 counts there
+    events = pd.DataFrame(
+        {"event.id": [7, 7, 7, 7, 8], "op.id": [1, 2, 3, 4, 1], "rp": [10.0, 1000.0, 50.0, 5.0, 20.0]}
+    )
+    con = duckdb.connect()
+    con.register("events", events)
+    con.register("links", links)
+    out = con.sql(haz_event_rp_query("events", "links")).df()
+    assert out[out["event.id"] == 8].rp.tolist() == pytest.approx([20.0])
+    out = out[out["event.id"] == 7].set_index("haz_id")
     assert out.loc["A", "rp"] == pytest.approx(100.0)
     assert out.loc["B", "rp"] == pytest.approx(50.0)
 

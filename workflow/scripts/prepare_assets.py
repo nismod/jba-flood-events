@@ -26,7 +26,8 @@ import shapely
 
 from jba_events.cost_type import apply_mapping, assign_cost_type, read_mapping, unique_ids
 from jba_events.grid import HazardGrid
-from jba_events.split import check_geometry_types, layer_kind
+from jba_events.layers import layer_kind
+from jba_events.split import check_geometry_types
 
 ROW_GROUP_SIZE = 20_000
 
@@ -48,7 +49,7 @@ def main(layer, asset_path, grid_path, id_column, vulnerability_mapping, output)
     assets = gpd.read_parquet(asset_path)
     logging.info("Read %d features from %s", len(assets), asset_path)
     if id_column not in assets.columns:
-        raise ValueError(f"{asset_path}: no '{id_column}' column")
+        raise click.ClickException(f"{asset_path}: no '{id_column}' column")
     if id_column != "id":
         assets = assets.rename(columns={id_column: "id"})
     if assets["id"].isna().any() or assets["id"].duplicated().any():

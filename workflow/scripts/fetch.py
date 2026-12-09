@@ -4,7 +4,7 @@ A plain file:
 
     python workflow/scripts/fetch.py \
         --url 'https://zenodo.org/records/13889558/files/Table_D3_Costs_V1.1.0.xlsx?download=1' \
-        --output incoming_data/nirandjan-2024-vulnerabilty/Table_D3_Costs_V1.1.0.xlsx
+        --output incoming_data/nirandjan-2024-vulnerability/Table_D3_Costs_V1.1.0.xlsx
 
 One file from a zip (the zip is kept, so a rerun extracts without
 downloading again):
@@ -53,7 +53,6 @@ def extract(zip_path, member, output):
 @click.option("--zip_path", default=None, help="Where to keep the zip; needs --member")
 @click.option("--member", default=None, help="File inside the zip, matched on its basename")
 def main(url, output, zip_path, member):
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     if bool(zip_path) != bool(member):
         raise click.UsageError("--zip_path and --member go together")
     if not member:
@@ -68,4 +67,5 @@ def main(url, output, zip_path, member):
 
 
 if __name__ == "__main__":
+    logging.basicConfig(format="%(asctime)s %(filename)s %(message)s", level=logging.INFO)
     main()

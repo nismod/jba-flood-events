@@ -21,11 +21,8 @@ import logging
 import os
 
 import click
-import duckdb
 
-
-def quote(path: str) -> str:
-    return "'" + path.replace("'", "''") + "'"
+from jba_events.sql import connect, copy_to_parquet, literal
 
 
 @click.command()
@@ -34,41 +31,36 @@ def quote(path: str) -> str:
 @click.option("--info_csv", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--rp_output", required=True, type=click.Path(dir_okay=False))
 @click.option("--years_output", required=True, type=click.Path(dir_okay=False))
-@click.option("--memory_limit", default="8GB", show_default=True)
+@click.option("--memory_limit", default="8GB", show_default=True, help="DuckDB memory limit")
 def main(region, rp_csv, info_csv, rp_output, years_output, memory_limit):
-    for path in (rp_output, years_output):
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    con = duckdb.connect()
-    con.sql(f"SET memory_limit = '{memory_limit}'")
-    con.sql(f"SET temp_directory = {quote(os.path.dirname(rp_output) + '/.duckdb_tmp')}")
-    con.sql("SET preserve_insertion_order = false")
+    con = connect(memory_limit, os.path.join(os.path.dirname(rp_output) or ".", ".duckdb_tmp"))
+    con.execute("SET preserve_insertion_order = false")
 
     rp_source = (
-        f"read_csv({quote(rp_csv)}, header = true, "
+        f"read_csv({literal(rp_csv)}, header = true, "
         "columns = {'event.id': 'VARCHAR', 'op.id': 'VARCHAR', 'rp': 'DOUBLE', "
         "'peak.day.id': 'VARCHAR', 'start.day.id': 'VARCHAR', 'end.day.id': 'VARCHAR'})"
     )
     partial = rp_output + ".part"
-    con.sql(
-        f'COPY (SELECT "event.id", "op.id", rp FROM {rp_source}) TO {quote(partial)} '
-        "(FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 1000000)"
+    copy_to_parquet(
+        con, f'SELECT "event.id", "op.id", rp FROM {rp_source}', partial, "COMPRESSION zstd, ROW_GROUP_SIZE 1000000"
     )
-    rp = f"read_parquet({quote(partial)})"
+    rp = f"read_parquet({literal(partial)})"
 
-    info_source = f"read_csv({quote(info_csv)}, header = true, all_varchar = true)"
-    con.sql(
-        f"""COPY (
-            SELECT "event.id", {quote(region)} AS region, CAST("start.year" AS INTEGER) AS year
-            FROM {info_source}
-        ) TO {quote(years_output)} (FORMAT parquet)"""
+    info_source = f"read_csv({literal(info_csv)}, header = true, all_varchar = true)"
+    copy_to_parquet(
+        con,
+        f'''SELECT "event.id", {literal(region)} AS region, CAST("start.year" AS INTEGER) AS year
+            FROM {info_source}''',
+        years_output,
     )
-    years = f"read_parquet({quote(years_output)})"
+    years = f"read_parquet({literal(years_output)})"
 
     errors = []
     rows, pairs, bad_rp, bad_prefix = con.execute(
         f"""SELECT count(*), count(DISTINCT ("event.id", "op.id")),
                    count(*) FILTER (WHERE rp IS NULL OR rp <= 0),
-                   count(*) FILTER (WHERE NOT starts_with("event.id", {quote(region + '_')}))
+                   count(*) FILTER (WHERE NOT starts_with("event.id", {literal(region + '_')}))
             FROM {rp}"""
     ).fetchone()
     if pairs != rows:

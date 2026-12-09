@@ -6,8 +6,6 @@
 paths:
   incoming_data: "incoming_data"
   data: "processed_data"
-  figures: "figures"
-  results: "results"
 
 hazard:
   # Undefended fluvial return period maps, relative to paths.data
@@ -66,6 +64,10 @@ defended:
   # Relative to paths.data; set to null to skip defended areas
   path: "defended_areas/defended_areas.gpkg"
   sop_column: "JBA_SoP"
+  # Above the SoP, the effective RP is read from JBA's flow growth curve
+  # (Generalised Logistic); this is its shape parameter, fitted to Table 3 of
+  # the JBA Global Flood Model 2020 technical report. See jba_events.defences.
+  growth_curve_k: -0.163
 
 damage:
   # Relative to paths.data: costs/{layer}.csv and curves/{asset_type}/{cost_type}.csv
@@ -78,7 +80,7 @@ damage:
   vulnerability_mapping: "workflow/vulnerability_mapping.csv"
   # Nirandjan et al. (2024) database (Zenodo 13889558), downloaded to
   # paths.incoming_data/{vulnerability_dir}
-  vulnerability_dir: "nirandjan-2024-vulnerabilty"
+  vulnerability_dir: "nirandjan-2024-vulnerability"
   vulnerability_urls:
     curves: "https://zenodo.org/records/13889558/files/Table_D2_Hazard_Fragility_and_Vulnerability_Curves_V1.1.0.xlsx?download=1"
     costs: "https://zenodo.org/records/13889558/files/Table_D3_Costs_V1.1.0.xlsx?download=1"
@@ -125,6 +127,8 @@ disconnection:
   # Downloaded to paths.incoming_data/ghsl/ if centres_path is missing; the
   # general-characteristics layer is converted to centres_path
   centres_url: "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_UCDB_GLOBE_R2024A/GHS_UCDB_GLOBE_R2024A/V1-1/GHS_UCDB_GLOBE_R2024A_V1_1.zip"
+  # GeoPackage in the zip, and its layer converted to centres_path
+  centres_member: "GHS_UCDB_GLOBE_R2024A.gpkg"
   centres_layer: "GHS_UCDB_THEME_GENERAL_CHARACTERISTICS_GLOBE_R2024A"
   centre_id_column: "ID_UC_G0"
   # Metric CRS used to blend population and centres into the roads (snapping

@@ -12,7 +12,6 @@ Rules from the JBA technical notes (see README):
 import logging
 
 import geopandas as gpd
-import numpy as np
 import pandas as pd
 
 HAZ_ID = "haz_id"
@@ -65,16 +64,16 @@ def link_haz_op(
     return links[[HAZ_ID, OP_ID, "link", "distance_m"]].reset_index(drop=True)
 
 
-def haz_event_rp(events: pd.DataFrame, links: pd.DataFrame) -> pd.DataFrame:
-    """Table of (haz_id, event.id, rp), using the geometric mean over OPs."""
-    linked = events[[EVENT_ID, OP_ID, "rp"]].merge(links[[HAZ_ID, OP_ID]], on=OP_ID, how="inner")
-    linked = linked[linked.rp > 0]
-    linked["log_rp"] = np.log(linked.rp)
-    out = (
-        linked.groupby([HAZ_ID, EVENT_ID], sort=True)["log_rp"]
-        .mean()
-        .pipe(np.exp)
-        .rename("rp")
-        .reset_index()
-    )
-    return out
+def haz_event_rp_query(events_relation: str, links_relation: str) -> str:
+    """SQL for (haz_id, event.id, rp), the geometric mean of RP over each HAZ's OPs in the event.
+
+    `events_relation` has columns event.id, op.id, rp; `links_relation` has
+    haz_id and op.id (from `link_haz_op`). Only OPs present in an event count.
+    """
+    return f"""
+        SELECT l.{HAZ_ID}, e."{EVENT_ID}", exp(avg(ln(e.rp))) AS rp
+        FROM {events_relation} e JOIN {links_relation} l ON e."{OP_ID}" = l."{OP_ID}"
+        WHERE e.rp > 0
+        GROUP BY l.{HAZ_ID}, e."{EVENT_ID}"
+        ORDER BY l.{HAZ_ID}, e."{EVENT_ID}"
+    """

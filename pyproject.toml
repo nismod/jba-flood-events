@@ -15,6 +15,7 @@ dependencies = [
     "geopandas>=1.0",
     "nismod-snail",
     "numpy",
+    "openpyxl",
     "pandas",
     "pyarrow",
     "pyogrio",

@@ -13,8 +13,8 @@ and shapeGroup.
 import logging
 
 import click
+import geopandas as gpd
 import numpy as np
-import pyogrio
 import shapely
 
 from jba_events.io import write_gpkg
@@ -26,7 +26,7 @@ from jba_events.io import write_gpkg
 @click.option("--adm0_column", required=True)
 @click.option("--output", required=True, type=click.Path(dir_okay=False))
 def main(source, adm1_column, adm0_column, output):
-    admin = pyogrio.read_dataframe(source, columns=[adm1_column, adm0_column, "shapeName"])
+    admin = gpd.read_file(source, columns=[adm1_column, adm0_column, "shapeName"])
     admin = admin.reset_index(drop=True)
     # make_valid can return collections; keep the polygonal parts of each area as one multipolygon
     parts, index = shapely.get_parts(shapely.make_valid(admin.geometry.values), return_index=True)

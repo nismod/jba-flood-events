@@ -33,6 +33,9 @@ import json
 import os
 from glob import glob
 
+from jba_events.cost_type import costed, read_mapping
+from jba_events.layers import is_layer_name, layer_asset_type
+
 configfile: "workflow/config.yaml"
 
 # Shared data paths; override the file with `--config paths_file=...`
@@ -42,6 +45,9 @@ if os.path.exists(PATHS_FILE):
         config["paths"] = json.load(fh)["paths"]
 
 DATA = config["paths"]["data"]
+INCOMING = config["paths"]["incoming_data"]
+DAMAGE = config["damage"]
+DISCONNECTION = config["disconnection"]
 
 
 def data_path(*parts):
@@ -57,14 +63,13 @@ RP_PATHS = [data_path(config["hazard"]["rp_path"].format(RP=rp)) for rp in RPS]
 HAZ_PATH = data_path(config["haz"]["path"])
 HAZ_ID_COLUMN = config["haz"]["id_column"]
 TYPES = config["events"]["types"]
-EVENTS_DIR = os.path.join(config["paths"]["incoming_data"], config["events"]["source_dir"])
+EVENTS_DIR = os.path.join(INCOMING, config["events"]["source_dir"])
 REGIONS = list(config["events"]["regions"]) or sorted(
     r for r in glob_wildcards(os.path.join(EVENTS_DIR, "{region}", "SimEventInfo_{date}.csv")).region if "/" not in r
 )
 DEFENDED_PATH = optional_path(config["defended"]["path"])
 ADMIN_PATH = optional_path(config["admin"]["path"])
 RISK_TYPE = config["risk"]["event_type"]
-DISCONNECTION = config["disconnection"]
 
 if config["assets"]["layers"]:
     LAYERS = list(config["assets"]["layers"])
@@ -72,7 +77,7 @@ else:
     LAYERS = sorted(
         layer
         for layer in glob_wildcards(data_path(config["assets"]["source_path"])).layer
-        if layer.rsplit("_", 1)[-1] in ("edges", "nodes", "polygons")
+        if is_layer_name(layer)
     )
 
 wildcard_constraints:
@@ -89,37 +94,34 @@ SPLITS = data_path("exposure", "{layer}", "haz={HAZ}", "splits.parquet")
 HAZ_EVENT_RP = data_path("prepared", "events", "{TYPE}_haz_event_rp.parquet")
 EVENT_RP_PARQUET = data_path("prepared", "events", "{TYPE}", "rp", "{region}.parquet")
 EVENT_YEARS = data_path("prepared", "events", "{TYPE}", "years", "{region}.parquet")
-ASSET_EVENTS = data_path("asset_event_damages", "{TYPE}", "{layer}", "haz={HAZ}", "part.parquet")
+# Hive-partitioned: one directory per (TYPE, layer), read whole by the aggregation rules
+ASSET_EVENTS_DIR = data_path("asset_event_damages", "{TYPE}", "{layer}")
+ASSET_EVENTS = os.path.join(ASSET_EVENTS_DIR, "haz={HAZ}", "part.parquet")
 EVENT_LOSSES = data_path("event_losses", "{TYPE}", "{layer}")
-COST_TABLE = data_path(config["damage"]["cost_path"])
-CURVES_DIR = data_path(config["damage"]["curves_dir"])
+COST_TABLE = data_path(DAMAGE["cost_path"])
+CURVES_DIR = data_path(DAMAGE["curves_dir"])
 LEVELS = ["haz", "adm1", "adm0"]
 RISK_FILES = ["{level}_expected_annual.parquet", "{level}_exceedance.parquet"]
+# Values summed over layers in risk/all (damage only)
+ALL_LAYER_VALUES = ["damage_undefended_usd", "damage_defended_usd"]
 
-
-def asset_type(layer):
-    return layer.rsplit("_", 1)[0]
-
-
-INCOMING = config["paths"]["incoming_data"]
-DAMAGE = config["damage"]
 MAPPING_PATH = DAMAGE.get("vulnerability_mapping")
 if MAPPING_PATH:
-    import pandas as pd
-
-    _mapping = pd.read_csv(MAPPING_PATH, dtype=str, keep_default_na=False)
-    _costed = _mapping[(_mapping.curve_id.str.strip() != "") & _mapping.layer.isin(LAYERS)]
     # Built by build_vulnerability
+    _costed = costed(read_mapping(MAPPING_PATH))
+    _costed = _costed[_costed.layer.isin(LAYERS)]
     COST_FILES = sorted(COST_TABLE.format(layer=layer) for layer in _costed.layer.unique())
     CURVE_FILES = sorted(
-        os.path.join(CURVES_DIR.format(asset_type=asset_type(row.layer)), f"{row.cost_type}.csv")
+        os.path.join(CURVES_DIR.format(asset_type=layer_asset_type(row.layer)), f"{row.cost_type}.csv")
         for row in _costed.itertuples()
     )
 else:
     # Supplied by hand
     COST_FILES = [p for p in expand(COST_TABLE, layer=LAYERS) if os.path.exists(p)]
     CURVE_FILES = [
-        f for layer in LAYERS for f in sorted(glob(os.path.join(CURVES_DIR.format(asset_type=asset_type(layer)), "*.csv")))
+        f
+        for layer in LAYERS
+        for f in sorted(glob(os.path.join(CURVES_DIR.format(asset_type=layer_asset_type(layer)), "*.csv")))
     ]
 MAPPING_FLAG = f"--vulnerability_mapping {MAPPING_PATH}" if MAPPING_PATH else ""
 
@@ -144,6 +146,11 @@ RISK_EVENT_YEARS = (
     expand(EVENT_YEARS, TYPE=RISK_TYPE, region=REGIONS) if config["risk"]["exceedance_basis"] == "annual" else []
 )
 YEARS_FLAGS = flags("event_years", RISK_EVENT_YEARS)
+
+
+def duckdb_memory(wildcards, resources):
+    """DuckDB memory limit: three quarters of the job's memory, leaving room for Python."""
+    return f"{int(resources.mem_mb * 0.75)}MB"
 
 
 def risk_outputs(directory, levels):
@@ -200,6 +207,7 @@ rule all:
 
 
 rule all_splits:
+    """Piece tables only, for every layer and HAZ: to check exposure before running damages."""
     input:
         lambda wc: expand(SPLITS, layer=LAYERS, HAZ=hazs()),
 
@@ -297,12 +305,14 @@ rule events_to_parquet:
     output:
         rp=EVENT_RP_PARQUET,
         years=EVENT_YEARS,
+    params:
+        memory_limit=duckdb_memory,
     resources:
         mem_mb=12000,
     shell:
         """
         python {input.script} --region {wildcards.region} --rp_csv {input.rp} --info_csv {input.info} \
-            --rp_output {output.rp} --years_output {output.years} --memory_limit 8GB
+            --rp_output {output.rp} --years_output {output.years} --memory_limit {params.memory_limit}
         """
 
 
@@ -313,10 +323,15 @@ rule haz_event_rp:
         links=rules.link_haz_op.output,
     output:
         HAZ_EVENT_RP,
+    params:
+        memory_limit=duckdb_memory,
     resources:
         mem_mb=16000,
     shell:
-        "python {input.script} --links_path {input.links} --output {output} --memory_limit 12GB {input.events}"
+        """
+        python {input.script} --links_path {input.links} --output {output} \
+            --memory_limit {params.memory_limit} {input.events}
+        """
 
 
 rule split_assets:
@@ -367,7 +382,8 @@ rule event_damages:
         """
         python {input.script} --haz_id {wildcards.HAZ} {params.layers} {params.types} \
             --splits_template '{params.splits_template}' --haz_event_rp_template '{HAZ_EVENT_RP}' \
-            {params.rps} --horp {config[hazard][horp]} --cost_template '{COST_TABLE}' \
+            {params.rps} --horp {config[hazard][horp]} \
+            --growth_curve_k {config[defended][growth_curve_k]} --cost_template '{COST_TABLE}' \
             --curves_template '{CURVES_DIR}' --output_template '{params.output_template}'
         """
 
@@ -380,7 +396,7 @@ rule aggregate_losses:
     output:
         expand(os.path.join(EVENT_LOSSES, "{level}.parquet"), level=LEVELS, allow_missing=True),
     params:
-        asset_events=lambda wc: data_path("asset_event_damages", wc.TYPE, wc.layer),
+        asset_events=ASSET_EVENTS_DIR,
         admin=admin_flags(),
         output_dir=EVENT_LOSSES,
     resources:
@@ -401,7 +417,7 @@ rule risk_metrics:
     output:
         risk_outputs(data_path("risk", "{layer}"), ["asset", *LEVELS]),
     params:
-        asset_events=lambda wc: data_path("asset_event_damages", RISK_TYPE, wc.layer),
+        asset_events=lambda wc: ASSET_EVENTS_DIR.format(TYPE=RISK_TYPE, layer=wc.layer),
         losses_dir=lambda wc: EVENT_LOSSES.format(TYPE=RISK_TYPE, layer=wc.layer),
         output_dir=lambda wc: data_path("risk", wc.layer),
     resources:
@@ -409,8 +425,6 @@ rule risk_metrics:
     shell:
         """
         python {input.script} --years {config[risk][years]} {PROBABILITY_FLAGS} \
-            --value damage_undefended_usd --value damage_defended_usd \
-            --value exposed_size --value exposed_size_defended \
             --asset_events {params.asset_events} --event_losses_dir {params.losses_dir} \
             {YEARS_FLAGS} --output_dir {params.output_dir}
         """
@@ -425,11 +439,11 @@ rule risk_metrics_all_layers:
         risk_outputs(data_path("risk", "all"), LEVELS),
     params:
         losses_dirs=flags("event_losses_dir", expand(EVENT_LOSSES, TYPE=RISK_TYPE, layer=LAYERS)),
+        values=flags("value", ALL_LAYER_VALUES),
         output_dir=data_path("risk", "all"),
     shell:
         """
-        python {input.script} --years {config[risk][years]} {PROBABILITY_FLAGS} \
-            --value damage_undefended_usd --value damage_defended_usd \
+        python {input.script} --years {config[risk][years]} {PROBABILITY_FLAGS} {params.values} \
             {params.losses_dirs} {YEARS_FLAGS} --output_dir {params.output_dir}
         """
 
@@ -471,20 +485,27 @@ if ADMIN_PATH:
             """
 
 
+# Downloads go to paths.incoming_data
+VULNERABILITY_URLS = {os.path.basename(url.split("?")[0]): url for url in DAMAGE["vulnerability_urls"].values()}
 VULNERABILITY_XLSX = {
     name: os.path.join(INCOMING, DAMAGE["vulnerability_dir"], os.path.basename(url.split("?")[0]))
     for name, url in DAMAGE["vulnerability_urls"].items()
 }
+POPULATION_ZIP = os.path.join(INCOMING, "ghsl", os.path.basename(DISCONNECTION["population_url"]))
+CENTRES_ZIP = os.path.join(INCOMING, "ghsl", os.path.basename(DISCONNECTION["centres_url"]))
+CENTRES_GPKG = os.path.join(INCOMING, "ghsl", DISCONNECTION["centres_member"])
 
 
 rule download_vulnerability:
-    """One table of the Nirandjan et al. (2024) database from Zenodo."""
+    """One table of the Nirandjan et al. (2024) database, from Zenodo."""
     input:
         script="workflow/scripts/fetch.py",
     output:
-        os.path.join(INCOMING, DAMAGE["vulnerability_dir"], "{table}.xlsx"),
+        os.path.join(INCOMING, DAMAGE["vulnerability_dir"], "{filename}"),
+    wildcard_constraints:
+        filename="|".join(VULNERABILITY_URLS),
     params:
-        url=lambda wc: next(u for u in DAMAGE["vulnerability_urls"].values() if f"/{wc.table}.xlsx" in u),
+        url=lambda wc: VULNERABILITY_URLS[wc.filename],
     shell:
         "python {input.script} --url '{params.url}' --output {output}"
 
@@ -513,35 +534,36 @@ if MAPPING_PATH:
 
 
 rule download_population:
-    """JRC GHS-POP grid: download the zip to incoming data, extract the GeoTIFF."""
+    """JRC GHS-POP grid: download the zip, extract the GeoTIFF."""
     input:
         script="workflow/scripts/fetch.py",
     output:
         data_path(DISCONNECTION["population_path"]),
     params:
-        zip_path=lambda wc, output: os.path.join(
-            config["paths"]["incoming_data"], "ghsl", os.path.basename(DISCONNECTION["population_url"])
-        ),
-        member=lambda wc, output: os.path.basename(output[0]),
+        url=DISCONNECTION["population_url"],
+        zip_path=POPULATION_ZIP,
+        member=os.path.basename(DISCONNECTION["population_path"]),
     shell:
         """
-        python {input.script} --url '{DISCONNECTION[population_url]}' --zip_path '{params.zip_path}' \
+        python {input.script} --url '{params.url}' --zip_path '{params.zip_path}' \
             --member '{params.member}' --output {output}
         """
 
 
 rule download_centres:
-    """GHSL Urban Centre Database: download the zip to incoming data, extract the GeoPackage."""
+    """GHSL Urban Centre Database: download the zip, extract the GeoPackage."""
     input:
         script="workflow/scripts/fetch.py",
     output:
-        os.path.join(INCOMING, "ghsl", "GHS_UCDB_GLOBE_R2024A.gpkg"),
+        CENTRES_GPKG,
     params:
-        zip_path=os.path.join(INCOMING, "ghsl", os.path.basename(DISCONNECTION["centres_url"])),
+        url=DISCONNECTION["centres_url"],
+        zip_path=CENTRES_ZIP,
+        member=DISCONNECTION["centres_member"],
     shell:
         """
-        python {input.script} --url '{DISCONNECTION[centres_url]}' --zip_path '{params.zip_path}' \
-            --member GHS_UCDB_GLOBE_R2024A.gpkg --output {output}
+        python {input.script} --url '{params.url}' --zip_path '{params.zip_path}' \
+            --member '{params.member}' --output {output}
         """
 
 
@@ -589,7 +611,7 @@ rule disconnection_events:
     output:
         DISCONNECTION_EVENTS,
     params:
-        asset_events=lambda wc: data_path("asset_event_damages", wc.TYPE, NETWORK_LAYER),
+        asset_events=lambda wc: ASSET_EVENTS_DIR.format(TYPE=wc.TYPE, layer=NETWORK_LAYER),
     resources:
         mem_mb=config["resources"]["disconnection_mem_mb"],
     shell:
@@ -640,7 +662,7 @@ rule network_criticality_summary:
     output:
         data_path("disconnection", "criticality.parquet"),
     params:
-        asset_events=data_path("asset_event_damages", RISK_TYPE, NETWORK_LAYER),
+        asset_events=ASSET_EVENTS_DIR.format(TYPE=RISK_TYPE, layer=NETWORK_LAYER),
     shell:
         """
         python {input.script} --asset_events {params.asset_events} \

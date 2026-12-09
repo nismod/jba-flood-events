@@ -43,7 +43,7 @@ from jba_events.grid import HazardGrid
 def main(haz_id, haz_path, haz_id_column, grid_path, rps, rp_paths, layers, asset_template,
          defended_path, sop_column, admin_path, adm1_column, output_template):
     if len(rps) != len(rp_paths) or list(rps) != sorted(rps):
-        raise ValueError("Give one --rp_path per --rp, with --rp in increasing order")
+        raise click.UsageError("Give one --rp_path per --rp, with --rp in increasing order")
     grid = HazardGrid.from_json(grid_path)
     hw = HazWindow(read_haz(haz_path, haz_id_column, haz_id), grid, rps, rp_paths)
     logging.info("HAZ %s window: %s", haz_id, hw.window)
@@ -55,7 +55,7 @@ def main(haz_id, haz_path, haz_id_column, grid_path, rps, rp_paths, layers, asse
     for layer in layers:
         pieces = split_layer(hw, layer, asset_template.format(layer=layer), defended, sop_column, admin, adm1_column)
         output = output_template.format(layer=layer)
-        os.makedirs(os.path.dirname(output), exist_ok=True)
+        os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
         pieces.to_parquet(output, index=False)
 
 

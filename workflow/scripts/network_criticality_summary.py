@@ -17,10 +17,10 @@ Example:
 """
 
 import logging
-import os
 
 import click
-import duckdb
+
+from jba_events.sql import connect, copy_to_parquet, read_haz_partitions, read_parquet
 
 
 @click.command()
@@ -30,19 +30,17 @@ import duckdb
 @click.option("--output", required=True, type=click.Path(dir_okay=False))
 @click.argument("parts", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
 def main(asset_events, threshold_m, years, output, parts):
-    files = ", ".join("'" + p.replace("'", "''") + "'" for p in parts)
-    pattern = os.path.join(asset_events, "haz=*", "*.parquet").replace("'", "''")
-    out = output.replace("'", "''")
-    duckdb.sql(
+    threshold_m, years = float(threshold_m), float(years)
+    copy_to_parquet(
+        connect(),
         f"""
-        COPY (
             WITH failures AS (
                 SELECT CAST(id AS VARCHAR) AS asset_id,
                     count(DISTINCT CASE WHEN max_depth_m >= {threshold_m} THEN event_id END) / {years}
                         AS annual_failure_frequency_undefended,
                     count(DISTINCT CASE WHEN max_depth_defended_m >= {threshold_m} THEN event_id END) / {years}
                         AS annual_failure_frequency_defended
-                FROM read_parquet('{pattern}')
+                FROM {read_haz_partitions(asset_events)}
                 GROUP BY id
             )
             SELECT c.*,
@@ -52,10 +50,10 @@ def main(asset_events, threshold_m, years, output, parts):
                     AS expected_annual_population_disconnected_if_alone,
                 c.detour_person_km * coalesce(f.annual_failure_frequency_undefended, 0)
                     AS expected_annual_detour_person_km_if_alone
-            FROM read_parquet([{files}]) c LEFT JOIN failures f USING (asset_id)
+            FROM {read_parquet(parts)} c LEFT JOIN failures f USING (asset_id)
             ORDER BY population_disconnected DESC, detour_person_km DESC, asset_id
-        ) TO '{out}' (FORMAT parquet)
-        """
+        """,
+        output,
     )
     logging.info("Wrote %s", output)
 

@@ -58,7 +58,7 @@ def main(baseline_dir, chunk, n_chunks, output):
             )
         )
     out = pd.DataFrame(rows, columns=COLUMNS).astype({c: float for c in COLUMNS[1:]})
-    os.makedirs(os.path.dirname(output), exist_ok=True)
+    os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
     out.to_parquet(output, index=False)
     logging.info("Wrote %d assets to %s", len(out), output)
 

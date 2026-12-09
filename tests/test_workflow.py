@@ -82,9 +82,11 @@ def test_asset_event_damages(run):
     # curve is 0.5 damage per metre of depth up to 1 m; cost 100 USD/m
     assert a.damage_undefended_usd.iloc[0] == pytest.approx(wet["size"].sum() * 100 * 0.5 * depth, rel=1e-5)
 
-    # HAZ B event 1 has RP 200 > SoP 100: nothing is protected
-    b = dmg[(dmg.haz == "B") & (dmg.event_id == OBS_1) & (dmg.id == "r1")]
-    assert (b.damage_defended_usd == b.damage_undefended_usd).all()
+    # HAZ B event 1 has RP 200 > SoP 100, which overtops, but the effective RP
+    # behind the defence (about 5, JBA Table 3) is below the onset RP of 11
+    b = dmg[(dmg.haz == "B") & (dmg.event_id == OBS_1) & (dmg.id == "r1")].iloc[0]
+    defended = splits[(splits.haz == "B") & (splits.id == "r1") & splits.sop.notna()]
+    assert b.exposed_size - b.exposed_size_defended == pytest.approx(defended["size"].sum())
 
 
 def test_defended_protection_below_sop(run):

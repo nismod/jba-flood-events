@@ -45,6 +45,9 @@ from pyproj import Geod, Transformer
 from scipy.sparse.csgraph import depth_first_order, dijkstra
 
 # Distances shorter than this (m) are rounding, not detours
+# Values in the per-event impact tables
+IMPACT_VALUES = ["population_disconnected", "population_detoured", "detour_person_km"]
+
 DETOUR_EPSILON_M = 1.0
 # Lower bound on edge weights, so zero-length edges still count as edges
 MIN_EDGE_M = 1e-3
@@ -421,7 +424,7 @@ class RouteNetwork:
 
         Rows by (adm1, adm0) if `by_admin`, else one total row; empty if none.
         """
-        columns = ["population_disconnected", "population_detoured", "detour_person_km"]
+        columns = IMPACT_VALUES
         keys = ["adm1", "adm0"] if by_admin else []
         empty = pd.DataFrame(columns=keys + columns)
         intervals = self.affected_intervals(failed_edges)

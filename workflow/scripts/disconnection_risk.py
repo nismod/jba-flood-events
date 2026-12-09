@@ -26,11 +26,10 @@ import math
 import os
 
 import click
-import duckdb
 
+from jba_events.disconnection import IMPACT_VALUES
 from jba_events.risk import exceedance_table, expected_annual, register_event_years
-
-VALUES = ["population_disconnected", "population_detoured", "detour_person_km"]
+from jba_events.sql import connect, ident, read_parquet
 LEVEL_KEYS = {"adm1": ["adm1", "adm0"], "adm0": ["adm0"], "total": []}
 
 
@@ -45,19 +44,18 @@ LEVEL_KEYS = {"adm1": ["adm1", "adm0"], "adm0": ["adm0"], "total": []}
 @click.argument("event_tables", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
 def main(years, probabilities, event_years_paths, output_dir, event_tables):
     os.makedirs(output_dir, exist_ok=True)
-    con = duckdb.connect()
+    con = connect()
     event_years = register_event_years(con, event_years_paths)
-    files = ", ".join("'" + f.replace("'", "''") + "'" for f in event_tables)
-    sums = ", ".join(f"sum({v}) AS {v}" for v in VALUES)
+    sums = ", ".join(f"sum({ident(v)}) AS {ident(v)}" for v in IMPACT_VALUES)
 
     for level, region_keys in LEVEL_KEYS.items():
         keys = [*region_keys, "protection"]
         key_sql = ", ".join(keys)
-        con.sql(
+        con.execute(
             f"CREATE OR REPLACE TEMP TABLE events AS SELECT {key_sql}, event_id, {sums} "
-            f"FROM read_parquet([{files}], union_by_name = true) GROUP BY {key_sql}, event_id"
+            f"FROM {read_parquet(event_tables)} GROUP BY {key_sql}, event_id"
         )
-        expected = expected_annual(con, "events", keys, VALUES, years)
+        expected = expected_annual(con, "events", keys, IMPACT_VALUES, years)
         counts = con.sql(
             f"SELECT {key_sql}, count(*) AS n_events FROM events WHERE population_disconnected > 0 OR population_detoured > 0 GROUP BY {key_sql}"
         ).df()
@@ -66,7 +64,7 @@ def main(years, probabilities, event_years_paths, output_dir, event_tables):
             1 - math.exp(-n / years) for n in expected.pop("n_events").fillna(0)
         ]
         expected.to_parquet(os.path.join(output_dir, f"{level}_expected_annual.parquet"), index=False)
-        exceedance_table(con, "events", keys, VALUES, years, probabilities, event_years).to_parquet(
+        exceedance_table(con, "events", keys, IMPACT_VALUES, years, probabilities, event_years).to_parquet(
             os.path.join(output_dir, f"{level}_exceedance.parquet"), index=False
         )
         logging.info("%s: %d rows", level, len(expected))

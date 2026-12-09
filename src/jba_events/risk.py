@@ -25,6 +25,9 @@ import math
 import duckdb
 import pandas as pd
 
+from jba_events.sql import file_list
+from jba_events.sql import ident as _quote
+
 
 def exceedance_ranks(probabilities, n_years: float, annual: bool = False) -> dict[float, int]:
     """Rank k (1 = largest) whose annual exceedance probability is each p.
@@ -39,10 +42,6 @@ def exceedance_ranks(probabilities, n_years: float, annual: bool = False) -> dic
         frequency = p if annual else -math.log(1 - p)
         ranks[p] = max(1, math.floor(frequency * n_years + 1e-9))
     return ranks
-
-
-def _quote(name: str) -> str:
-    return '"' + name.replace('"', '""') + '"'
 
 
 def expected_annual(con: duckdb.DuckDBPyConnection, relation: str, keys, values, n_years: float) -> pd.DataFrame:
@@ -139,10 +138,9 @@ def register_event_years(con: duckdb.DuckDBPyConnection, paths) -> str | None:
     """
     if not paths:
         return None
-    files = ", ".join("'" + p.replace("'", "''") + "'" for p in paths)
     con.execute(
         f'CREATE OR REPLACE TEMP VIEW event_years AS SELECT "event.id" AS event_id, region, year '
-        f"FROM read_parquet([{files}])"
+        f"FROM read_parquet({file_list(paths)})"
     )
     return "event_years"
 

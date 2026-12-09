@@ -3,11 +3,16 @@
 import os
 from glob import glob
 
+from typing import NamedTuple
+
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import snail.damages as sndam
 
+from jba_events.defences import GROWTH_CURVE_K, effective_rp
 from jba_events.depth import event_depths, zero_depth_rp
+from jba_events.exposure import depth_column
 
 # cost table column holding the unit cost, by geometry kind
 COST_COLUMNS = {
@@ -59,24 +64,38 @@ def check_costs_and_curves(cost_types, unit_costs: pd.Series, curves: dict, laye
 MAX_CELLS_PER_CHUNK = 5_000_000
 
 
+class EventMatrices(NamedTuple):
+    """Per (piece, event) arrays. Damage is NaN for exposure-only pieces."""
+
+    depth: np.ndarray
+    fraction: np.ndarray
+    damage: np.ndarray
+    rp_defended: np.ndarray  # effective RP behind the piece's defence; 0 if held back
+    depth_defended: np.ndarray
+    fraction_defended: np.ndarray
+    damage_defended: np.ndarray
+
+
 class PieceCosting:
     """Per-piece inputs to the damage calculation, for one layer in one HAZ.
 
     `splits` is a piece table from `jba_events.exposure.split_layer`. Only
-    pieces that are wet at some mapped RP are kept.
+    pieces that are wet at some mapped RP are kept. `growth_curve_k` sets the
+    defence growth curve (see `jba_events.defences`).
     """
 
     def __init__(self, splits: pd.DataFrame, rps, horp: float, kind: str, layer: str,
-                 cost_table=None, curves_dir=None):
+                 cost_table=None, curves_dir=None, growth_curve_k: float = GROWTH_CURVE_K):
         self.rps = np.array(sorted(rps), dtype=float)
-        depth_cols = [f"depth_rp{rp:g}" for rp in self.rps]
-        depths = splits[depth_cols].to_numpy(dtype=np.float64)
+        depths = splits[[depth_column(rp) for rp in self.rps]].to_numpy(dtype=np.float64)
         wet = (depths > 0).any(axis=1)
         self.splits = splits[wet].reset_index(drop=True)
         self.depths = depths[wet]
         self.first_wet, self.z = zero_depth_rp(self.depths, self.rps, horp)
         self.size = self.splits["size"].to_numpy(dtype=float)
-        self.sop = np.nan_to_num(self.splits["sop"].to_numpy(dtype=float), nan=-np.inf)
+        self.sop = self.splits["sop"].to_numpy(dtype=float)  # NaN if undefended
+        self.defended_rows = np.flatnonzero(~np.isnan(self.sop))
+        self.growth_curve_k = growth_curve_k
         self.cost_type = self.splits["cost_type"].to_numpy(dtype=object)
         self.costed = pd.notna(self.cost_type)
         self.unit_cost = np.full(len(self.splits), np.nan)
@@ -98,19 +117,38 @@ class PieceCosting:
         for start in range(0, len(events), step):
             yield events.iloc[start : start + step]
 
-    def matrices(self, event_rp: np.ndarray):
-        """Depth, damage fraction, damage and protection, each (pieces, events).
+    def _fraction(self, depth: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        """Damage fraction for `depth`, whose rows are the pieces `rows`; NaN if not costed."""
+        frac = np.full(depth.shape, np.nan)
+        cost_type = self.cost_type[rows]
+        for ct in pd.unique(cost_type[self.costed[rows]]):
+            sel = np.flatnonzero(cost_type == ct)
+            frac[sel] = np.asarray(self.curves[ct].damage_fraction(depth[sel].ravel())).reshape(len(sel), -1)
+        # no damage where dry, whatever the curve gives at 0 m
+        return np.where((depth <= 0) & ~np.isnan(frac), 0.0, frac)
 
-        Damage is NaN for exposure-only pieces (no cost_type).
+    def matrices(self, event_rp: np.ndarray) -> EventMatrices:
+        """Undefended and defended depth, damage fraction and damage, each (pieces, events).
+
+        Defended values use the effective RP behind each piece's defence: no
+        flooding at or below the SoP, and a reduced RP above it.
         """
+        event_rp = np.asarray(event_rp, dtype=float)
+        all_rows = np.arange(len(self))
         d = event_depths(self.depths, self.rps, self.first_wet, self.z, event_rp)
-        frac = np.full(d.shape, np.nan)
-        for ct in pd.unique(self.cost_type[self.costed]):
-            rows = np.flatnonzero(self.cost_type == ct)
-            frac[rows] = np.asarray(self.curves[ct].damage_fraction(d[rows].ravel())).reshape(len(rows), -1)
-        damage = (self.size * self.unit_cost)[:, None] * frac
-        protected = event_rp[None, :] <= self.sop[:, None]
-        return d, frac, damage, protected
+        frac = self._fraction(d, all_rows)
+        value = (self.size * self.unit_cost)[:, None]
+        damage = value * frac
+
+        rp_def = np.broadcast_to(event_rp[None, :], d.shape).copy()
+        d_def, frac_def, damage_def = d.copy(), frac.copy(), damage.copy()
+        rows = self.defended_rows
+        if len(rows):
+            rp_def[rows] = effective_rp(event_rp[None, :], self.sop[rows, None], self.growth_curve_k)
+            d_def[rows] = event_depths(self.depths[rows], self.rps, self.first_wet[rows], self.z[rows], rp_def[rows])
+            frac_def[rows] = self._fraction(d_def[rows], rows)
+            damage_def[rows] = value[rows] * frac_def[rows]
+        return EventMatrices(d, frac, damage, rp_def, d_def, frac_def, damage_def)
 
 
 def piece_event_table(costing: PieceCosting, events: pd.DataFrame, event_id_col: str) -> pd.DataFrame:
@@ -123,8 +161,8 @@ def piece_event_table(costing: PieceCosting, events: pd.DataFrame, event_id_col:
     frames = []
     for ev in costing.event_chunks(events):
         event_rp = ev["rp"].to_numpy(dtype=float)
-        d, frac, damage, protected = costing.matrices(event_rp)
-        p, e = np.nonzero(d > 0)
+        m = costing.matrices(event_rp)
+        p, e = np.nonzero(m.depth > 0)
         frames.append(
             pd.DataFrame(
                 {
@@ -132,37 +170,46 @@ def piece_event_table(costing: PieceCosting, events: pd.DataFrame, event_id_col:
                     "id": costing.splits["id"].to_numpy()[p],
                     "event_id": ev[event_id_col].to_numpy()[e],
                     "rp": event_rp[e].astype(np.float32),
-                    "depth_m": d[p, e].astype(np.float32),
-                    "protected": protected[p, e],
-                    "damage_fraction": frac[p, e].astype(np.float32),
-                    "damage_undefended_usd": damage[p, e],
-                    "damage_defended_usd": np.where(protected[p, e] & ~np.isnan(damage[p, e]), 0.0, damage[p, e]),
+                    "depth_m": m.depth[p, e].astype(np.float32),
+                    "damage_fraction": m.fraction[p, e].astype(np.float32),
+                    "damage_undefended_usd": m.damage[p, e],
+                    "rp_defended": m.rp_defended[p, e].astype(np.float32),
+                    "depth_defended_m": m.depth_defended[p, e].astype(np.float32),
+                    "damage_defended_usd": m.damage_defended[p, e],
                 }
             )
         )
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-ASSET_EVENT_COLUMNS = [
-    "id",
-    "adm1",
-    "event_id",
-    "rp",
-    "max_depth_m",
-    "max_depth_defended_m",
-    "exposed_size",
-    "exposed_size_defended",
-    "damage_undefended_usd",
-    "damage_defended_usd",
-]
+# Summed values in the (asset, adm1, event) table; aggregations and risk use these
+ASSET_EVENT_VALUES = ["exposed_size", "exposed_size_defended", "damage_undefended_usd", "damage_defended_usd"]
+
+
+def asset_event_schema(event_id_type: pa.DataType, id_type: pa.DataType) -> pa.Schema:
+    """Arrow schema of the (asset, adm1, event) table from `asset_event_chunks`."""
+    return pa.schema(
+        [
+            ("id", id_type),
+            ("adm1", pa.string()),
+            ("event_id", event_id_type),
+            ("rp", pa.float32()),
+            ("max_depth_m", pa.float32()),
+            ("max_depth_defended_m", pa.float32()),
+            ("exposed_size", pa.float64()),
+            ("exposed_size_defended", pa.float64()),
+            ("damage_undefended_usd", pa.float64()),
+            ("damage_defended_usd", pa.float64()),
+        ]
+    )
 
 
 def asset_event_chunks(costing: PieceCosting, events: pd.DataFrame, event_id_col: str):
     """Yield tables with one row per (asset, adm1, event) with depth > 0.
 
     Pieces are summed to the asset within each admin-1 region, so an asset
-    that crosses a boundary has one row per region. "Defended" values treat
-    a piece as dry when the event RP is at or below its standard of protection.
+    that crosses a boundary has one row per region. "Defended" values use the
+    effective RP behind each piece's defence (see `PieceCosting.matrices`).
     Damage is null for assets with no costed piece.
     """
     if len(costing) == 0 or len(events) == 0:
@@ -177,10 +224,10 @@ def asset_event_chunks(costing: PieceCosting, events: pd.DataFrame, event_id_col
 
     for ev in costing.event_chunks(events):
         event_rp = ev["rp"].to_numpy(dtype=float)
-        d, _, damage, protected = costing.matrices(event_rp)
-        d, protected = d[order], protected[order]
-        damage = np.nan_to_num(damage[order], nan=0.0)
-        d_def = np.where(protected, 0.0, d)
+        m = costing.matrices(event_rp)
+        d, d_def = m.depth[order], m.depth_defended[order]
+        damage = np.nan_to_num(m.damage[order], nan=0.0)
+        damage_def = np.nan_to_num(m.damage_defended[order], nan=0.0)
 
         max_d = np.maximum.reduceat(d, starts, axis=0)
         g, e = np.nonzero(max_d > 0)
@@ -189,8 +236,6 @@ def asset_event_chunks(costing: PieceCosting, events: pd.DataFrame, event_id_col
         def pick(matrix, how):
             return how.reduceat(matrix, starts, axis=0)[g, e]
 
-        dmg = np.where(costed, pick(damage, np.add), np.nan)
-        dmg_def = np.where(costed, pick(np.where(protected, 0.0, damage), np.add), np.nan)
         yield pd.DataFrame(
             {
                 "id": group_keys["id"].to_numpy()[g],
@@ -201,7 +246,7 @@ def asset_event_chunks(costing: PieceCosting, events: pd.DataFrame, event_id_col
                 "max_depth_defended_m": pick(d_def, np.maximum).astype(np.float32),
                 "exposed_size": pick(size * (d > 0), np.add),
                 "exposed_size_defended": pick(size * (d_def > 0), np.add),
-                "damage_undefended_usd": dmg,
-                "damage_defended_usd": dmg_def,
+                "damage_undefended_usd": np.where(costed, pick(damage, np.add), np.nan),
+                "damage_defended_usd": np.where(costed, pick(damage_def, np.add), np.nan),
             }
         )

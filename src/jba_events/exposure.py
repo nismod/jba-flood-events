@@ -13,7 +13,8 @@ import pyogrio
 from pyproj import CRS, Transformer
 
 from jba_events.grid import GridWindow, HazardGrid
-from jba_events.split import layer_kind, piece_sizes, representative_points, split_on_window
+from jba_events.layers import layer_kind
+from jba_events.split import piece_sizes, representative_points, split_on_window
 
 SIZE_UNITS = {"line": "m", "polygon": "m2", "point": "count"}
 

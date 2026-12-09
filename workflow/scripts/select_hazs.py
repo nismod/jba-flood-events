@@ -36,7 +36,6 @@ def asset_boxes(path):
 @click.option("--output", required=True, type=click.Path(dir_okay=False))
 @click.argument("asset_paths", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False))
 def main(haz_path, haz_id_column, haz_type_column, exclude_types, output, asset_paths):
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     columns = [haz_id_column] + ([haz_type_column] if haz_type_column else [])
     haz = gpd.read_file(haz_path, columns=columns)
     haz = haz[haz[haz_id_column].notna()]
@@ -59,4 +58,5 @@ def main(haz_path, haz_id_column, haz_type_column, exclude_types, output, asset_
 
 
 if __name__ == "__main__":
+    logging.basicConfig(format="%(asctime)s %(filename)s %(message)s", level=logging.INFO)
     main()
