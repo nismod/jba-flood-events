@@ -17,7 +17,7 @@ Example:
         --network processed_data/prepared/assets/road_edges.parquet \
         --population processed_data/population/GHS_POP_E2020_GLOBE_R2023A_54009_1000_V1_0.tif \
         --centres processed_data/population/GHS_UCDB.gpkg --centre_id_column ID_UC_G0 \
-        --admin_path processed_data/admin/adm1.gpkg --adm1_column GID_1 --adm0_column GID_0 \
+        --admin_path processed_data/admin/adm1.gpkg --adm1_column shapeID --adm0_column shapeGroup \
         --network_crs ESRI:102023 --max_snap_m 5000 --node_tolerance_m 1 \
         --output_dir processed_data/disconnection/baseline
 """

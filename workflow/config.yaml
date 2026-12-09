@@ -87,7 +87,7 @@ damage:
   eur_to_usd: 1.142
 
 admin:
-  # Admin-1 polygons with an admin-0 attribute (e.g. GADM level 1), relative
+  # Admin-1 polygons with an admin-0 attribute (geoBoundaries CGAZ ADM1, made by prepare_admin), relative
   # to paths.data. Set path to null to skip admin aggregation.
   path: "admin/adm1.gpkg"
   adm1_column: "shapeID"

@@ -9,6 +9,8 @@ Modules:
 - depth: interpolate event depth from mapped return period depths
 - damage: unit costs, damage curves, and piece or asset tables per event
 - risk: expected annual values and exceedance values from an event set
+- cost_type: cost types from OSM attributes, and the vulnerability mapping
+- io: GeoPackage writes that work on the network filestore
 - disconnection: draft population-disconnected metric
 
 The command-line scripts in `workflow/scripts/` and the `Snakefile` use this package.

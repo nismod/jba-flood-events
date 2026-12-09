@@ -20,12 +20,14 @@ micromamba activate afjba
 
 ## Data
 
-Sample data for Jamaica to be shared directly.
-
-Test data extract might be useful.
-
-Global data is on the SoGE server at
-`/soge-home/projects/mistral/JBA_flood_datasets/global_2021`
+The JBA Global Flood Model 2020 data (event sets, undefended flood maps,
+defended areas and HAZ polygons) is on the SoGE server at
+`/soge-home/projects/mistral/JBA_flood_datasets/global_2021`. Set
+`paths.incoming_data` and `paths.data` in `config.json` to the incoming and
+processed folders. `workflow/preprocess/` has the hand-run scripts that build
+the processed inputs; the Snakefile downloads the rest (population, urban
+centres, damage curves and costs). `tests/conftest.py` builds a small
+synthetic dataset.
 
 ## Method notes
 
@@ -171,7 +173,7 @@ to do the following.
   asset)
 
 - For each EP generate the (return period, flood depth) tuple-list across all
-  events by applying steps 1-6 above.
+  events by applying the steps above.
 
 ## Implementation
 
@@ -184,22 +186,6 @@ data paths, then:
     snakemake --profile profiles/local all     # one machine
     snakemake --profile profiles/slurm all     # SLURM cluster
     pytest                                     # tests on synthetic data
-
-### Jamaica scripts
-
-For Jamaica, observed, simulated current and simulated future events run:
-
-    python flood_event_generation.py ./inputs/event_data/ObsEventRP.csv
-    python flood_event_generation.py ./inputs/event_data/SimEventRP.csv
-    python flood_event_generation.py ./inputs/future_event_sets/SimEventRP_rcp26_2050s.csv
-    python flood_event_generation.py ./inputs/future_event_sets/SimEventRP_rcp26_2080s.csv
-    python flood_event_generation.py ./inputs/future_event_sets/SimEventRP_rcp45_2050s.csv
-    python flood_event_generation.py ./inputs/future_event_sets/SimEventRP_rcp45_2080s.csv
-    python flood_event_generation.py ./inputs/future_event_sets/SimEventRP_rcp85_2050s.csv
-    python flood_event_generation.py ./inputs/future_event_sets/SimEventRP_rcp85_2080s.csv
-
-The script currently assumes the locations of other files under `./inputs` and
-writes to `./outputs`.
 
 ## Acknowledgments
 

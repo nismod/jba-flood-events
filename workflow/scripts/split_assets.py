@@ -9,11 +9,11 @@ Example:
     python workflow/scripts/split_assets.py \
         --haz_id 500_13_19495 --haz_path processed_data/basins/haz_500.gpkg --haz_id_column T500_ID \
         --grid processed_data/prepared/hazard_grid.json \
-        --rp 20 --rp_path processed_data/hazards/flrf_ud_Q20.tif ... \
+        --rp 20 --rp_path processed_data/hazard/flrf_ud_Q20.tif ... \
         --layer road_edges --layer railway_edges \
         --asset_template 'processed_data/prepared/assets/{layer}.parquet' \
         --defended_path processed_data/defended_areas/defended_areas.gpkg --sop_column JBA_SoP \
-        --admin_path processed_data/admin/adm1.gpkg --adm1_column GID_1 \
+        --admin_path processed_data/admin/adm1.gpkg --adm1_column shapeID \
         --output_template 'processed_data/exposure/{layer}/haz=500_13_19495/splits.parquet'
 """
 

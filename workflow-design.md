@@ -23,36 +23,53 @@ or simulated (`Sim`) fluvial flood event, per hydrological accumulation zone (HA
 
 ## Inputs
 
-Paths are relative to `paths.data` and set in `workflow/config.yaml`.
+Paths are relative to `paths.data` unless marked *incoming*
+(`paths.incoming_data`), and set in `workflow/config.yaml`.
 
-    hazards/flrf_ud_Q{RP}.tif                       RP = 20, 50, 100, 200, 500, 1500
-    basins/haz_500.gpkg                             HAZ polygons, id column T500_ID
+    hazard/flrf_ud_Q{RP}.tif                        RP = 20, 50, 100, 200, 500, 1500
+    basins/haz_500.gpkg                             HAZ polygons, id column T500_ID, type T500_Type;
+                                                    Coast HAZs are skipped (haz.exclude_types)
     events/RiverOpInfo.gpkg                         river OPs (op.id)
-    events/{TYPE}EventRp.csv                        event.id, op.id, rp; TYPE = Obs, Sim
+    global_2021/GlobalEventSet/R{nn}/               incoming: JBA regional {TYPE}EventRp_*.csv
+                                                    (event.id, op.id, rp) and {TYPE}EventInfo_*.csv
+                                                    (event.id, start.year); TYPE = Obs, Sim
     defended_areas/defended_areas.gpkg              defended polygons, JBA_SoP
-    admin/adm1.gpkg                                 admin-1 polygons with GID_1 and GID_0 (e.g. GADM)
-    population/...                                  GHS-POP grid and urban centres, for the draft
-                                                    population-disconnected metric
-    infrastructure/africa_{layer}_network.parquet   one file per layer, e.g. road_edges,
-                                                    railway_nodes, airport_field_polygons;
-                                                    must have a unique `id` and should have `cost_type`
-    costs/{layer}.csv                               cost_type, mean_cost_usd_per_m | _per_sqm | mean_cost_usd
-    curves/{asset_type}/{cost_type}.csv             flood_depth_m, damage_fraction_mean
+    geoboundaries-cgaz/geoBoundariesCGAZ_ADM1.geojson
+                                                    incoming: admin-1 polygons (shapeID, shapeGroup)
+    infrastructure/africa_{layer}_network.parquet   one file per layer in assets.layers, e.g.
+                                                    road_edges, railway_nodes, airport_field_polygons
+    workflow/vulnerability_mapping.csv              in the repository: cost_type to curve and cost
+                                                    IDs in Nirandjan et al. (2024), Tables D1-D3
+
+Downloaded by the workflow to `paths.incoming_data`: the Nirandjan et al.
+(2024) curve and cost tables (Zenodo), the GHS-POP 2020 grid and the GHSL
+Urban Centre Database R2024A.
 
 The layer suffix (`_edges`, `_nodes`, `_polygons`) sets the geometry kind
-(line, point, polygon) and the size unit (m, m2, count). By default the layers
-are every source file that matches; set `assets.layers` to choose.
+(line, point, polygon) and the size unit (m, m2, count).
 
-The preprocessing scripts (`workflow/preprocess.py`, `roads_preprocess.py`,
-`airports_preprocess.py`, `preprocess_cost_type.py`) produce these from the
-incoming data and are run by hand before the Snakefile.
+`prepare_assets` makes asset IDs unique (keeping the original as
+`facility_id`) and assigns `cost_type` from OSM attributes with the rules in
+`src/jba_events/cost_type.py`. Cost types with no curve in the vulnerability
+mapping are exposure-only.
+
+The hand-run scripts in `workflow/preprocess/` built the infrastructure
+layers, defended areas and OP file; see its README.
 
 ## Rules and outputs
 
+    admin/adm1.gpkg                                    prepare_admin: admin-1 ID, admin-0 code, name
+    costs/{layer}.csv, curves/{asset_type}/{cost_type}.csv
+                                                       build_vulnerability: unit costs (USD) and
+                                                       damage curves from the mapping
+    population/GHS_UCDB.gpkg                           prepare_centres: urban centres
     prepared/validation.json                           validate_inputs: fails early, listing every problem
     prepared/hazard_grid.json                          hazard_grid: shared grid of the RP maps
-    prepared/assets/{layer}.parquet                    prepare_assets: grid CRS, single-part,
-                                                       Hilbert-sorted, bbox covering column
+    prepared/assets/{layer}.parquet                    prepare_assets: unique IDs, cost_type, grid CRS,
+                                                       single-part, Hilbert-sorted, bbox covering column
+    prepared/haz_ids.txt                               select_hazs (checkpoint): HAZs with any asset
+    prepared/events/{TYPE}/rp/R{nn}.parquet            events_to_parquet: event.id, op.id, rp, checked
+    prepared/events/{TYPE}/years/R{nn}.parquet         events_to_parquet: event_id, region, year
     prepared/events/haz_op_links.parquet               link_haz_op: haz_id, op.id, link (within|nearest), distance_m
     prepared/events/{TYPE}_haz_event_rp.parquet        haz_event_rp: haz_id, event.id, rp (geometric mean over OPs)
     exposure/{layer}/haz={HAZ}/splits.parquet          split_assets: one row per asset piece
@@ -62,7 +79,7 @@ incoming data and are run by hand before the Snakefile.
                                                        aggregate_losses: one row per (region, event)
     risk/{layer}/{asset,haz,adm1,adm0}_expected_annual.parquet
     risk/{layer}/{asset,haz,adm1,adm0}_exceedance.parquet
-    risk/all/{haz,adm1,adm0}_*.parquet                 risk_metrics: Sim set; `all` sums damage over layers
+    risk/all/{haz,adm1,adm0}_*.parquet                 risk_metrics: `risk.event_type` set; `all` sums damage over layers
     qa/exposure_summary.csv                            qa_summary: assets, pieces and wet size per layer and HAZ
     disconnection/...                                  draft population metrics and criticality (below)
 
@@ -138,13 +155,30 @@ mapped RPs, and d_n for rp ≥ r_n.
 **Defended.** Depth (and damage) is zero when the event RP ≤ the piece's SoP,
 otherwise it's the undefended value.
 
-**Risk.** The Sim set represents `risk.years` years (10,000). Expected annual
-damage is the sum of event losses divided by the years. For exceedance, the
-k-th largest event loss is exceeded k times in N years, so its annual
-exceedance probability is 1 − exp(−k / N). This is an occurrence probability
-(largest single event in a year). An annual-aggregate version needs the
-event-to-year mapping, which the workflow doesn't read yet. Probabilities are
-set in `risk.exceedance_probabilities`.
+**Risk.** The Sim set represents `risk.years` years (10,000) in each JBA
+region. Expected annual damage is the sum of event losses divided by the
+years. With `risk.exceedance_basis: annual` (the default), losses are summed
+per simulated year (`start.year` from the event info files) within each
+region, and the k-th largest annual total has annual exceedance probability
+k / N. Regions are modelled independently, so years aren't summed across
+regions: keys that span regions get one curve per region. With `occurrence`,
+the k-th largest single-event loss has probability 1 − exp(−k / N).
+Probabilities are set in `risk.exceedance_probabilities`.
+
+**Not modelled.** Surface-water (pluvial) and small-river flooding: only river
+OPs and the river (FLRF) maps are used. Coast HAZs. JBA's defence overtopping
+(below).
+
+**Differences from the JBA model.** These follow the JBA Global Flood Model
+2020 technical report, except:
+
+- *Defences.* JBA treats an event above the SoP with an empirical growth
+  curve that gives a lower effective RP (e.g. 200-yr flow behind a 50-yr
+  defence acts as 12.5-yr; report p.36, Table 3). Here such a piece takes the
+  full undefended depth, which overstates defended damage.
+- *Absent OPs.* The geometric mean uses only the HAZ's OPs present in the
+  event (OPs below RP 2 aren't listed). The report doesn't say how absent OPs
+  count.
 
 ## Population disconnected and detoured (draft)
 

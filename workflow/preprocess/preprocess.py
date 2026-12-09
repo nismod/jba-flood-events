@@ -11,7 +11,7 @@ import fsspec
 def load_config():
     script_dir = os.path.dirname(os.path.abspath(__file__))
 
-    config_path = os.path.join(script_dir,'..', 'config.json')
+    config_path = os.path.join(script_dir, '..', '..', 'config.json')
 
     with open(config_path, 'r') as config_fh:
         config = json.load(config_fh)
@@ -42,28 +42,9 @@ def main(config):
 
     data_defended.to_file(os.path.join(output_defended, "defended_areas.gpkg"), driver="GPKG")
     
-    # Merge all event files with rp by OP by event in one .csv file and the OP info files in one .gpkg file with geometry
-    sim_event_files_rp = glob.glob(
-        os.path.join(incoming_eventset, "**", "SimEventRp_*.csv"),
-        recursive=True
-    )
-    if not sim_event_files_rp:
-            return pd.Series([np.nan, np.nan, np.nan, np.nan])
-    dfs_sim = [pd.read_csv(f) for f in sim_event_files_rp]
-    data_sim = pd.concat(dfs_sim, ignore_index=True)
-    data_sim.to_csv(os.path.join(output_events, "SimEventRp.csv"))
-
-    obs_event_files_rp = glob.glob(
-        os.path.join(incoming_eventset, "**", "ObsEventRp_*.csv"),
-        recursive=True
-    )
-    if not obs_event_files_rp:
-            return pd.Series([np.nan, np.nan, np.nan, np.nan])
-    dfs_obs = [pd.read_csv(f) for f in obs_event_files_rp]
-    data_obs = pd.concat(dfs_obs, ignore_index=True)
-    data_obs.to_csv(os.path.join(output_events, "ObsEventRp.csv"))
-    
-
+    # Merge the regional OP info files into one .gpkg with point geometry. The
+    # event files themselves are converted per region by the Snakefile
+    # (events_to_parquet).
     event_files_info = glob.glob(
         os.path.join(incoming_eventset, "**", "RiverOpInfo_*.csv"),
         recursive=True

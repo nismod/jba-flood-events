@@ -16,9 +16,7 @@ dependencies:
   - pytest
   - rust
   - rasterio
-  - rioxarray
   - scipy
-  - scikit-learn
   - seaborn
   - tqdm
   - bioconda::snakemake

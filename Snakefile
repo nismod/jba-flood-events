@@ -82,7 +82,7 @@ wildcard_constraints:
     chunk=r"\d+",
     region=r"R\d+",
 
-# Path templates. {{layer}} and {{TYPE}} survive as {layer}, {TYPE} for the scripts.
+# Path templates; wildcards are filled by Snakemake.
 SOURCE_ASSETS = data_path(config["assets"]["source_path"])
 PREPARED_ASSETS = data_path("prepared", "assets", "{layer}.parquet")
 SPLITS = data_path("exposure", "{layer}", "haz={HAZ}", "splits.parquet")
@@ -455,18 +455,20 @@ CRITICALITY_PARTS = data_path("disconnection", "criticality", "part-{chunk}.parq
 NETWORK_LAYER = DISCONNECTION["network_layer"]
 
 
-rule prepare_admin:
-    """geoBoundaries CGAZ ADM1 to GeoPackage, keeping the admin-1 ID, ISO3 and name."""
-    input:
-        os.path.join(config["paths"]["incoming_data"], config["admin"]["source_path"]),
-    output:
-        ADMIN_PATH or "admin_disabled.gpkg",
-    shell:
-        """
-        ogr2ogr -f GPKG -nln adm1 -nlt PROMOTE_TO_MULTI -makevalid \
-            -select {config[admin][adm1_column]},{config[admin][adm0_column]},shapeName \
-            {output} {input}
-        """
+if ADMIN_PATH:
+
+    rule prepare_admin:
+        """geoBoundaries CGAZ ADM1 to GeoPackage, keeping the admin-1 ID, admin-0 code and name."""
+        input:
+            script="workflow/scripts/prepare_admin.py",
+            source=os.path.join(INCOMING, config["admin"]["source_path"]),
+        output:
+            ADMIN_PATH,
+        shell:
+            """
+            python {input.script} --source {input.source} --adm1_column {config[admin][adm1_column]} \
+                --adm0_column {config[admin][adm0_column]} --output {output}
+            """
 
 
 VULNERABILITY_XLSX = {

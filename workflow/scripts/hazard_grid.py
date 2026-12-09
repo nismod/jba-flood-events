@@ -4,7 +4,7 @@ Example:
 
     python workflow/scripts/hazard_grid.py \
         --output processed_data/prepared/hazard_grid.json \
-        processed_data/hazards/flrf_ud_Q20.tif processed_data/hazards/flrf_ud_Q50.tif ...
+        processed_data/hazard/flrf_ud_Q20.tif processed_data/hazard/flrf_ud_Q50.tif ...
 """
 
 import logging

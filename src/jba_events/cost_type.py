@@ -1,7 +1,8 @@
 """Assign a `cost_type` to each asset, by layer.
 
-The rules come from `workflow/preprocess_cost_type.py`, which rewrote the
-source files in place. Here they are applied while preparing each layer.
+The rules were ported from a hand-run script that rewrote the source files
+in place (removed; see git history). Here they are applied while preparing
+each layer.
 A null cost_type means the asset is exposure-only: it is never costed.
 `apply_mapping` also nulls the cost_types that have no damage curve in the
 vulnerability mapping (workflow/vulnerability_mapping.csv); the original is

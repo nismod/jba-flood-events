@@ -9,7 +9,7 @@ Example:
 
     python workflow/scripts/aggregate_losses.py \
         --asset_events processed_data/asset_event_damages/Sim/road_edges \
-        --admin_path processed_data/admin/adm1.gpkg --adm1_column GID_1 --adm0_column GID_0 \
+        --admin_path processed_data/admin/adm1.gpkg --adm1_column shapeID --adm0_column shapeGroup \
         --output_dir processed_data/event_losses/Sim/road_edges
 """
 

@@ -15,6 +15,8 @@ import logging
 import click
 import pyogrio
 
+from jba_events.io import write_gpkg
+
 KEEP = {
     "ID_UC_G0": "ID_UC_G0",
     "GC_UCN_MAI_2025": "name",
@@ -30,12 +32,12 @@ KEEP = {
 def main(ucdb, layer, output):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     centres = pyogrio.read_dataframe(ucdb, layer=layer)
-    centres.columns = [c.lstrip("﻿") if c != centres.geometry.name else c for c in centres.columns]
+    centres.columns = [c.lstrip("\ufeff") if c != centres.geometry.name else c for c in centres.columns]
     missing = sorted(set(KEEP) - set(centres.columns))
     if missing:
         raise click.ClickException(f"{ucdb}:{layer} has no fields {missing}")
     centres = centres[[*KEEP, centres.geometry.name]].rename(columns=KEEP)
-    pyogrio.write_dataframe(centres, output, layer="urban_centres")
+    write_gpkg(centres, output, layer="urban_centres")
     logging.info("Wrote %d urban centres to %s", len(centres), output)
 
 

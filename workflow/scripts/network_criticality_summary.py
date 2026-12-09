@@ -2,7 +2,7 @@
 
 Writes one row per asset that some population routes through: the columns of
 `network_criticality.py`, plus annual_failure_frequency_undefended and
-_defended (events per year in which the asset fails, from the Sim set), and
+_defended (events per year in which the asset fails, from the risk.event_type set), and
 the expected annual population disconnected and person-km of detour if the
 asset failed alone in those events (criticality x frequency). Sorted by
 population disconnected, then detour person-km.
