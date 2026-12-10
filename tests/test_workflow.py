@@ -42,7 +42,7 @@ def read(data, *parts):
 
 
 def test_area_selection(run):
-    # area.adm0 is [Y]: A crosses into Y and is kept whole, C is outside
+    # area.adm0 is [X, Y]: C is outside
     with open(os.path.join(run, "prepared", "area", "chunks.json")) as fh:
         area = json.load(fh)
     assert area["hazs"] == 2 and area["extent"] == [9.0, 0.0, 12.0, 2.0]
@@ -233,6 +233,26 @@ def test_population_baseline(run):
     # people inside the urban centre are at a source
     inside = nodes[(nodes.kind == "population") & (nodes.population == 50)]
     assert inside.is_source.all() and (inside.distance_m == 0).all()
+
+
+def test_population_baseline_clipped_to_countries(run, tmp_path):
+    # country X only, no buffer: r2 (x = 10.455) is outside X, and only X1's 140 people count
+    cmd = [
+        sys.executable, "workflow/scripts/disconnection_baseline.py",
+        "--network", os.path.join(run, "prepared", "assets", "road_edges.parquet"),
+        "--population", os.path.join(run, "population", "ghs_pop.tif"),
+        "--centres", os.path.join(run, "population", "urban_centres.gpkg"), "--centre_id_column", "ID_UC_G0",
+        "--admin_path", os.path.join(run, "admin", "adm1.gpkg"), "--adm1_column", "GID_1", "--adm0_column", "GID_0",
+        "--adm0", "X", "--area_buffer_m", "0", "--network_crs", "ESRI:102023", "--max_snap_m", "5000",
+        "--output_dir", str(tmp_path),
+    ]
+    result = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-3000:]
+    with open(tmp_path / "summary.json") as fh:
+        assert json.load(fh)["total"] == 140.0
+    edges = pd.read_parquet(tmp_path / "edges.parquet")
+    assert set(edges.asset_id.dropna()) == {"r1", "r3"}
+    assert set(pd.read_parquet(tmp_path / "nodes.parquet").adm0.dropna()) == {"X"}
 
 
 def test_population_disconnected_and_detoured(run):

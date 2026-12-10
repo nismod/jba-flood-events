@@ -174,8 +174,8 @@ def make_dataset(root):
             "haz:\n  type_column: null\n  exclude_types: []\n"
             "admin:\n  adm1_column: GID_1\n  adm0_column: GID_0\n"
             "damage:\n  vulnerability_mapping: null\n"
-            # country Y only: HAZ A crosses into Y, so it is kept whole; HAZ C is left out
-            "area:\n  adm0: [Y]\n"
+            # countries X and Y: HAZ C is left out (test_area.py checks HAZs kept whole across borders)
+            "area:\n  adm0: [X, Y]\n"
             # two road chunks: the first has no row groups (there is one), so its table is empty
             "split:\n  chunks:\n    road_edges: 2\n"
             "disconnection:\n  chunks: 2\n  criticality_chunks: 2\n  population_path: population/ghs_pop.tif\n"

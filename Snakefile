@@ -682,13 +682,15 @@ rule disconnection_baseline:
         ),
     params:
         admin=admin_flags(),
+        # clipped to area.adm0 and a buffer around it, if set
+        area=(flags("adm0", AREA_ADM0) + f" --area_buffer_m {DISCONNECTION['area_buffer_m']}") if AREA_ADM0 else "",
     resources:
         mem_mb=config["resources"]["disconnection_mem_mb"],
     shell:
         """
         python {input.script} --network {input.network} --population {input.population} \
             --centres {input.centres} --centre_id_column {DISCONNECTION[centre_id_column]} \
-            {params.admin} --network_crs '{DISCONNECTION[network_crs]}' \
+            {params.admin} {params.area} --network_crs '{DISCONNECTION[network_crs]}' \
             --max_snap_m {DISCONNECTION[max_snap_m]} --node_tolerance_m {DISCONNECTION[node_tolerance_m]} \
             --output_dir {DISCONNECTION_BASELINE}
         """

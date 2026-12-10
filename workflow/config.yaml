@@ -116,6 +116,10 @@ disconnection:
   # set enabled to false to skip
   enabled: true
   network_layer: "road_edges"
+  # With area.adm0 set, the network is clipped to roads within this distance
+  # of those countries (so routes and detours may cross a border), and only
+  # population in those countries is counted
+  area_buffer_m: 50000
   # An asset fails when its maximum flood depth reaches this (m)
   depth_threshold_m: 0.5
   # JRC GHS-POP 2020 at 30 arcseconds (about 1 km) in EPSG:4326, the CRS of
