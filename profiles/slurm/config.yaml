@@ -29,9 +29,8 @@ set-resources:
     runtime: 480
   disconnection_events:
     runtime: 480
-# Batch the two jobs per HAZ, several HAZs at a time, into fewer SLURM submissions
+# Run the per-HAZ damage jobs (a few seconds each) 10 to a SLURM submission
 groups:
-  split_assets: per_haz
   event_damages: per_haz
 group-components:
   per_haz: 10

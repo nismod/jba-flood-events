@@ -92,6 +92,16 @@ else:
         if is_layer_name(layer)
     )
 
+# Run on the submitting host, not as cluster jobs: targets, and downloads
+# (compute nodes often can't reach the internet)
+localrules:
+    all,
+    all_splits,
+    download_vulnerability,
+    download_population,
+    download_centres,
+
+
 wildcard_constraints:
     HAZ=r"[^/]+",
     TYPE="|".join(TYPES),
@@ -233,6 +243,9 @@ checkpoint select_area:
     output:
         haz=AREA_HAZ,
         chunks=AREA_CHUNKS,
+    resources:
+        # 9.4 GB measured for Kenya
+        mem_mb=12000,
     params:
         area=(
             f"--admin_path {ADMIN_PATH} --adm0_column {config['admin']['adm0_column']} " + flags("adm0", AREA_ADM0)
@@ -347,6 +360,8 @@ rule link_haz_op:
         valid=rules.validate_inputs.output,
     output:
         data_path("prepared", "events", "haz_op_links.parquet"),
+    resources:
+        mem_mb=16000,
     shell:
         """
         python {input.script} --haz_path {input.haz} --haz_id_column haz_id \

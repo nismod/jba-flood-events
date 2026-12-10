@@ -18,6 +18,9 @@ To activate the environment:
 micromamba activate afjba
 ```
 
+See [`docs/running.md`](docs/running.md) to run the workflow for a country
+on one machine, or to set up a new server and run it with SLURM.
+
 ## Data
 
 The JBA Global Flood Model 2020 data (event sets, undefended flood maps,
@@ -144,7 +147,7 @@ It uses the `jba_events` package in `src/` (installed by `environment.yml`, or
 data paths, then:
 
     snakemake --profile profiles/local all     # one machine
-    snakemake --profile profiles/slurm all     # SLURM cluster
+    snakemake --profile profiles/slurm all     # SLURM cluster  (see docs/running.md)
     pytest                                     # tests on synthetic data
 
 ## Acknowledgments
