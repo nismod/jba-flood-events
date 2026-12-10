@@ -108,10 +108,13 @@ def test_split_polygons(grid):
     assert sizes.sum() == pytest.approx(0.05 * 0.02 * 111_320**2, rel=0.01)
 
 
-def test_piece_sizes_use_each_pieces_utm_zone():
-    # two 0.01 degree lines at the equator, about 1113 m each, in UTM zones 33 and 37
+def test_piece_sizes_are_geodesic():
+    # 0.01 degree of longitude at the equator is 1113.19 m on WGS84, anywhere
     lines = gpd.GeoDataFrame(
         geometry=[LineString([(12.0, 0.1), (12.01, 0.1)]), LineString([(36.0, -0.1), (36.01, -0.1)])], crs="EPSG:4326"
     )
     sizes = piece_sizes(lines, "line")
-    assert sizes.tolist() == pytest.approx([1113.2, 1113.2], rel=1e-3)
+    assert sizes.tolist() == pytest.approx([1113.19, 1113.19], rel=1e-5)
+    # a two-segment line sums its segments
+    bent = gpd.GeoDataFrame(geometry=[LineString([(12.0, 0.0), (12.01, 0.0), (12.01, 0.01)])], crs="EPSG:4326")
+    assert piece_sizes(bent, "line").iloc[0] == pytest.approx(1113.19 + 1105.74, rel=1e-4)

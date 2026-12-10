@@ -117,7 +117,7 @@ count all pieces.
 | `id`, `cost_type` | from the asset layer |
 | `adm1` | admin-1 region containing the piece; null if none |
 | `raster_i`, `raster_j` | global grid cell |
-| `size`, `size_unit` | piece length (m), area (m2), or 1 (count) for points, in the piece's UTM zone |
+| `size`, `size_unit` | piece length (m), area (m2), or 1 (count) for points, geodesic on the WGS84 ellipsoid |
 | `sop` | standard of protection RP, the max over defended areas containing the piece; NaN if undefended |
 | `depth_rp{RP}` | mapped undefended depth for the cell at each RP |
 | `geometry` | piece geometry, in the hazard grid CRS |

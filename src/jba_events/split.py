@@ -11,9 +11,12 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import shapely
+from pyproj import Geod
 from snail.core.intersections import split_linestring
 
 from jba_events.grid import GridWindow
+
+GEOD = Geod(ellps="WGS84")
 
 ALLOWED_TYPES = {
     "line": {"LineString", "MultiLineString"},
@@ -129,26 +132,25 @@ def _split_polygons(features: gpd.GeoDataFrame, window: GridWindow) -> gpd.GeoDa
 
 
 def piece_sizes(pieces: gpd.GeoDataFrame, kind: str) -> pd.Series:
-    """Length (m), area (m2) or count (1) per piece.
+    """Length (m), area (m2) or count (1) per piece, measured on the WGS84 ellipsoid.
 
-    Lengths and areas are measured in the UTM zone of each piece, so pieces
-    spread over a continent are each measured accurately.
+    Lines are measured without projecting: one vectorised geodesic inverse
+    over every pair of consecutive vertices, summed per piece. Polygons use
+    pyproj's geodesic polygon area, one call per piece.
     """
     if kind == "point":
         return pd.Series(1.0, index=pieces.index)
-    sizes = pd.Series(np.nan, index=pieces.index, dtype=float)
     if pieces.empty:
-        return sizes
-    lonlat = pieces.geometry.to_crs("EPSG:4326")
-    centre = shapely.centroid(lonlat.values)
-    lon, lat = shapely.get_x(centre), shapely.get_y(centre)
-    zone = np.clip(np.floor((lon + 180) / 6).astype(int) + 1, 1, 60)
-    epsg = np.where(lat >= 0, 32600, 32700) + zone
-    for code in np.unique(epsg):
-        rows = epsg == code
-        projected = lonlat[rows].to_crs(int(code))
-        sizes[rows] = projected.length.to_numpy() if kind == "line" else projected.area.to_numpy()
-    return sizes
+        return pd.Series(np.nan, index=pieces.index, dtype=float)
+    geoms = pieces.geometry.to_crs("EPSG:4326").values
+    if kind == "line":
+        coords, part = shapely.get_coordinates(geoms, return_index=True)
+        same = part[1:] == part[:-1]
+        _, _, dist = GEOD.inv(coords[:-1, 0][same], coords[:-1, 1][same], coords[1:, 0][same], coords[1:, 1][same])
+        sizes = np.bincount(part[1:][same], weights=dist, minlength=len(geoms))
+    else:
+        sizes = np.array([abs(GEOD.geometry_area_perimeter(g)[0]) for g in geoms])
+    return pd.Series(sizes, index=pieces.index, dtype=float)
 
 
 def representative_points(pieces: gpd.GeoDataFrame, kind: str) -> gpd.GeoSeries:
