@@ -144,6 +144,13 @@ disconnection:
   chunks: 20
   criticality_chunks: 20
 
+area:
+  # Admin-0 codes (admin.adm0_column of admin.path) to analyse. Every HAZ with
+  # any polygon in these countries is kept whole, across borders, and only
+  # asset chunks with features in the extent of those HAZs are split. Empty:
+  # every HAZ.
+  adm0: ["KEN"]
+
 split:
   # split_assets jobs per layer: each takes a run of the prepared layer's row
   # groups (about 20,000 features each). Layers not listed get default_chunks.
@@ -153,7 +160,8 @@ split:
     railway_edges: 4
 
 resources:
-  split_assets_mem_mb: 8000
+  # up to 11 GB measured for continent-wide single-chunk layers (railway nodes)
+  split_assets_mem_mb: 12000
   # threads reading hazard raster tiles in each split_assets job
   split_assets_threads: 4
   event_damages_mem_mb: 8000

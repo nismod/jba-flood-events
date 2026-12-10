@@ -12,9 +12,11 @@ workflow-design.md.
     prepare_assets       per layer         unique IDs, cost_type, reproject, explode, sort,
                                            write bbox-indexed GeoParquet
     prepare_haz          once              HAZ polygons to a small sorted GeoParquet
+    select_area          once (checkpoint) HAZs in area.adm0 (whole, across borders), and the asset
+                                           chunks with features in their extent
     split_assets         per layer, chunk  split on the global grid; HAZ by cell centre, mapped depths,
                                            SoP and admin-1 per piece; keep wet pieces
-    select_hazs          once (checkpoint) HAZs with any wet piece; only these get per-HAZ jobs
+    select_hazs          once (checkpoint) selected HAZs with any wet piece; only these get per-HAZ jobs
     events_to_parquet    per set, region   JBA regional event CSVs to Parquet, checked; event years
     link_haz_op          once              HAZ -> OP links (within, else nearest within limit)
     haz_event_rp         per event set     (HAZ, event) -> RP, geometric mean over OPs
@@ -71,6 +73,9 @@ REGIONS = list(config["events"]["regions"]) or sorted(
 )
 DEFENDED_PATH = optional_path(config["defended"]["path"])
 ADMIN_PATH = optional_path(config["admin"]["path"])
+AREA_ADM0 = list(config.get("area", {}).get("adm0") or [])
+if AREA_ADM0 and not ADMIN_PATH:
+    raise ValueError("area.adm0 needs admin.path")
 RISK_TYPE = config["risk"]["event_type"]
 
 if config["assets"]["layers"]:
@@ -97,6 +102,9 @@ PIECES_DIR = data_path("exposure", "{layer}")
 PIECES = os.path.join(PIECES_DIR, "part-{chunk}.parquet")
 PIECE_SUMMARY = data_path("exposure_summary", "{layer}", "part-{chunk}.parquet")
 PREPARED_HAZ = data_path("prepared", "haz.parquet")
+# The HAZs analysed (area.adm0) and the asset chunks that reach them, from select_area
+AREA_HAZ = data_path("prepared", "area", "haz.parquet")
+AREA_CHUNKS = data_path("prepared", "area", "chunks.json")
 HAZ_EVENT_RP = data_path("prepared", "events", "{TYPE}_haz_event_rp.parquet")
 EVENT_RP_PARQUET = data_path("prepared", "events", "{TYPE}", "rp", "{region}.parquet")
 EVENT_YEARS = data_path("prepared", "events", "{TYPE}", "years", "{region}.parquet")
@@ -160,7 +168,10 @@ def split_chunks(layer):
 
 
 def all_pieces(template=PIECES):
-    return [template.format(layer=layer, chunk=chunk) for layer in LAYERS for chunk in range(split_chunks(layer))]
+    """Piece tables of the chunks chosen by select_area; makes the calling input function wait for it."""
+    with open(checkpoints.select_area.get().output.chunks) as fh:
+        chunks = json.load(fh)["chunks"]
+    return [template.format(layer=layer, chunk=chunk) for layer in LAYERS for chunk in chunks[layer]]
 
 
 def duckdb_memory(wildcards, resources):
@@ -204,11 +215,36 @@ rule prepare_haz:
         """
 
 
+checkpoint select_area:
+    """HAZs to analyse (area.adm0, else all) and the asset chunks to split for them."""
+    input:
+        script="workflow/scripts/select_area.py",
+        haz=PREPARED_HAZ,
+        assets=expand(PREPARED_ASSETS, layer=LAYERS),
+        admin=[ADMIN_PATH] if AREA_ADM0 else [],
+    output:
+        haz=AREA_HAZ,
+        chunks=AREA_CHUNKS,
+    params:
+        area=(
+            f"--admin_path {ADMIN_PATH} --adm0_column {config['admin']['adm0_column']} " + flags("adm0", AREA_ADM0)
+            if AREA_ADM0
+            else ""
+        ),
+        assets=" ".join(
+            f"--asset {layer} {PREPARED_ASSETS.format(layer=layer)} {split_chunks(layer)}" for layer in LAYERS
+        ),
+    shell:
+        """
+        python {input.script} --haz_path {input.haz} {params.area} {params.assets}             --haz_output {output.haz} --chunks_output {output.chunks}
+        """
+
+
 checkpoint select_hazs:
-    """HAZs with any wet asset piece; per-HAZ damage jobs are only made for these."""
+    """Selected HAZs with any wet asset piece; per-HAZ damage jobs are only made for these."""
     input:
         script="workflow/scripts/select_hazs.py",
-        pieces=all_pieces(),
+        pieces=lambda wc: all_pieces(),
     output:
         data_path("prepared", "haz_ids.txt"),
     shell:
@@ -235,8 +271,8 @@ rule all:
 rule all_splits:
     """Piece tables only, for every layer: to check exposure before running damages."""
     input:
-        all_pieces(),
-        all_pieces(PIECE_SUMMARY),
+        lambda wc: all_pieces(),
+        lambda wc: all_pieces(PIECE_SUMMARY),
 
 
 rule validate_inputs:
@@ -298,7 +334,7 @@ rule prepare_assets:
 rule link_haz_op:
     input:
         script="workflow/scripts/link_haz_op.py",
-        haz=PREPARED_HAZ,
+        haz=AREA_HAZ,
         ops=data_path(config["events"]["op_path"]),
         valid=rules.validate_inputs.output,
     output:
@@ -366,7 +402,7 @@ rule split_assets:
     input:
         script="workflow/scripts/split_assets.py",
         assets=PREPARED_ASSETS,
-        haz=PREPARED_HAZ,
+        haz=AREA_HAZ,
         grid=rules.hazard_grid.output,
         rps=RP_PATHS,
         defended=[DEFENDED_PATH] if DEFENDED_PATH else [],
@@ -394,7 +430,7 @@ rule event_damages:
     input:
         script="workflow/scripts/event_damages.py",
         haz_ids=rules.select_hazs.output,
-        pieces=all_pieces(),
+        pieces=lambda wc: all_pieces(),
         haz_event_rp=expand(HAZ_EVENT_RP, TYPE=TYPES),
         costs=rules.validate_inputs.input.costs,
         curves=rules.validate_inputs.input.curves,
@@ -480,8 +516,8 @@ rule risk_metrics_all_layers:
 rule qa_summary:
     input:
         script="workflow/scripts/qa_summary.py",
-        pieces=all_pieces(),
-        summaries=all_pieces(PIECE_SUMMARY),
+        pieces=lambda wc: all_pieces(),
+        summaries=lambda wc: all_pieces(PIECE_SUMMARY),
     output:
         data_path("qa", "exposure_summary.csv"),
     params:

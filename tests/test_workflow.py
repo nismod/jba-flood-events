@@ -41,6 +41,16 @@ def read(data, *parts):
     return pd.read_parquet(os.path.join(data, *parts))
 
 
+def test_area_selection(run):
+    # area.adm0 is [Y]: A crosses into Y and is kept whole, C is outside
+    with open(os.path.join(run, "prepared", "area", "chunks.json")) as fh:
+        area = json.load(fh)
+    assert area["hazs"] == 2 and area["extent"] == [9.0, 0.0, 12.0, 2.0]
+    # one row group: chunk 1 of 2 holds it; chunk 0 has none, but is always kept
+    assert area["chunks"]["road_edges"] == [0, 1]
+    assert sorted(read(run, "prepared", "area", "haz.parquet").haz_id) == ["A", "B"]
+
+
 def test_haz_links_and_event_rps(run):
     links = read(run, "prepared", "events", "haz_op_links.parquet")
     assert sorted(links.haz_id.unique()) == ["A", "B"]  # C is too far from any OP

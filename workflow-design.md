@@ -70,6 +70,10 @@ layers, defended areas and OP file; see its README.
                                                        single-part, Hilbert-sorted, bbox covering column
     prepared/haz.parquet                               prepare_haz: haz_id, geometry (grid CRS), sorted, without
                                                        null IDs or excluded types; read instead of the GeoPackage
+    prepared/area/haz.parquet                          select_area (checkpoint): the HAZs analysed, every polygon of
+                                                       each HAZ meeting `area.adm0` (all HAZs if empty)
+    prepared/area/chunks.json                          select_area: their extent, and per layer the chunks with
+                                                       features in it
     exposure/{layer}/part-{chunk}.parquet              split_assets: wet asset pieces, sorted by HAZ (below)
     exposure_summary/{layer}/part-{chunk}.parquet      split_assets: haz, id, pieces, size, pieces_wet, size_wet,
                                                        over all pieces, wet or dry
@@ -88,9 +92,14 @@ layers, defended areas and OP file; see its README.
     qa/exposure_summary.csv                            qa_summary: assets, pieces, size and wet size per layer and HAZ
     disconnection/...                                  draft population metrics and criticality (below)
 
-`split_assets` runs per layer and chunk (`split.chunks`): a chunk is a run of
-the prepared layer's row groups, so it covers a compact area. It reads the
-HAZ polygons, defended areas and admin regions near the chunk, and reads the
+The unit of analysis is the HAZ. `select_area` keeps every HAZ that meets
+the countries in `area.adm0`, whole, so a HAZ crossing a border is analysed
+on both sides. Only the asset chunks with features in the extent of those
+HAZs are split, and the split keeps pieces only in those HAZs.
+
+`split_assets` runs per layer and selected chunk (`split.chunks`): a chunk is
+a run of the prepared layer's row groups, so it covers a compact area. It
+splits only features in the selected HAZs' extent, and reads the HAZ polygons, defended areas and admin regions near the chunk, and reads the
 raster tiles holding its pieces' cells in `resources.split_assets_threads`
 threads; the highest RP map is read first, and lower RPs only where that is
 wet. There is one `event_damages` job per HAZ with any wet piece; it handles
