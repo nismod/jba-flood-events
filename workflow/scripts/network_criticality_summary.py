@@ -10,7 +10,7 @@ population disconnected, then detour person-km.
 Example:
 
     python workflow/scripts/network_criticality_summary.py \
-        --asset_events processed_data/asset_event_damages/Sim/road_edges \
+        --asset_events processed_data/asset_event_damages/Sim/road_edges.parquet \
         --threshold_m 0.5 --years 10000 \
         --output processed_data/disconnection/criticality.parquet \
         processed_data/disconnection/criticality/part-*.parquet
@@ -20,11 +20,11 @@ import logging
 
 import click
 
-from jba_events.sql import connect, copy_to_parquet, read_haz_partitions, read_parquet
+from jba_events.sql import connect, copy_to_parquet, read_parquet
 
 
 @click.command()
-@click.option("--asset_events", required=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--asset_events", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--threshold_m", required=True, type=float)
 @click.option("--years", required=True, type=float)
 @click.option("--output", required=True, type=click.Path(dir_okay=False))
@@ -40,7 +40,7 @@ def main(asset_events, threshold_m, years, output, parts):
                         AS annual_failure_frequency_undefended,
                     count(DISTINCT CASE WHEN max_depth_defended_m >= {threshold_m} THEN event_id END) / {years}
                         AS annual_failure_frequency_defended
-                FROM {read_haz_partitions(asset_events)}
+                FROM {read_parquet([asset_events])}
                 GROUP BY id
             )
             SELECT c.*,

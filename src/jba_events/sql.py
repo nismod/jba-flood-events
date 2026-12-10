@@ -30,15 +30,6 @@ def read_parquet(paths) -> str:
     return f"read_parquet({file_list(paths)}, union_by_name = true)"
 
 
-def read_haz_partitions(directory: str) -> str:
-    """Table expression over a directory of `haz=*/*.parquet` files, with a string `haz` column."""
-    pattern = os.path.join(directory, "haz=*", "*.parquet")
-    return (
-        f"read_parquet({literal(pattern)}, hive_partitioning = true, hive_types_autocast = false, "
-        "union_by_name = true)"
-    )
-
-
 def connect(memory_limit: str | None = None, temp_directory: str | None = None) -> duckdb.DuckDBPyConnection:
     """A DuckDB connection, optionally with a memory limit and a spill directory."""
     con = duckdb.connect()

@@ -84,7 +84,7 @@ def test_splits_partition_assets_between_hazs(run):
 
 
 def test_asset_event_damages(run):
-    dmg = read(run, "asset_event_damages", "Obs", "road_edges")
+    dmg = read(run, "asset_event_damages", "Obs", "road_edges.parquet")
     assert not dmg.duplicated(["haz", "id", "adm1", "event_id"]).any()
 
     # event 1 in HAZ A has RP 30: only cells wet from RP20 (columns 40-49) flood, all in Y1
@@ -106,7 +106,7 @@ def test_asset_event_damages(run):
 
 
 def test_defended_protection_below_sop(run):
-    dmg = read(run, "asset_event_damages", "Sim", "road_edges")
+    dmg = read(run, "asset_event_damages", "Sim", "road_edges.parquet")
     b = dmg[(dmg.haz == "B") & (dmg.event_id == SIM_11) & (dmg.id == "r1")].iloc[0]  # RP 50 <= SoP 100
     splits = read(run, "exposure", "road_edges")
     protected = splits[(splits.haz == "B") & splits.sop.notna()]
@@ -136,12 +136,12 @@ def test_asset_table_matches_piece_table(run):
 
 
 def test_exposure_only_layers(run):
-    nodes = read(run, "asset_event_damages", "Obs", "road_nodes")
+    nodes = read(run, "asset_event_damages", "Obs", "road_nodes.parquet")
     # n2 lies in an always-dry column
     assert nodes.id.tolist() == ["n1"] and nodes.damage_undefended_usd.isna().all()
     assert nodes.exposed_size.tolist() == [1.0]
     # r2 has no cost_type: exposure-only rows in the costed layer
-    edges = read(run, "asset_event_damages", "Obs", "road_edges")
+    edges = read(run, "asset_event_damages", "Obs", "road_edges.parquet")
     assert edges[edges.id == "r2"].damage_undefended_usd.isna().all()
 
 
@@ -149,11 +149,22 @@ def test_hazs_without_assets_are_skipped(run):
     # HAZ C holds no assets (and has no OP): select_hazs leaves it out, so it gets no jobs
     with open(os.path.join(run, "prepared", "haz_ids.txt")) as fh:
         assert fh.read().split() == ["A", "B"]
-    assert not os.path.exists(os.path.join(run, "asset_event_damages", "Sim", "road_edges", "haz=C"))
+    assert set(read(run, "asset_event_damages", "Sim", "road_edges.parquet").haz) <= {"A", "B"}
+
+
+def test_damages_are_gathered_by_layer(run):
+    # one table per (event set, layer), sorted by HAZ; the per-HAZ files in scratch are removed
+    for event_type in ["Obs", "Sim"]:
+        names = sorted(os.listdir(os.path.join(run, "asset_event_damages", event_type)))
+        assert names == sorted(f"{layer}.parquet" for layer in ["road_edges", "road_nodes", "airport_field_polygons"])
+    sim = read(run, "asset_event_damages", "Sim", "road_edges.parquet")
+    assert sim.haz.is_monotonic_increasing and "layer" not in sim and "type" not in sim
+    scratch = os.path.join(os.path.dirname(run), "scratch", "asset_event_damages")
+    assert not os.path.exists(scratch) or os.listdir(scratch) == []
 
 
 def test_event_losses_by_region(run):
-    assets = read(run, "asset_event_damages", "Sim", "road_edges")
+    assets = read(run, "asset_event_damages", "Sim", "road_edges.parquet")
     total = assets.damage_undefended_usd.sum()
     for level in ["haz", "adm1", "adm0"]:
         losses = read(run, "event_losses", "Sim", "road_edges", f"{level}.parquet")
@@ -164,7 +175,7 @@ def test_event_losses_by_region(run):
 
 
 def test_expected_annual_and_exceedance(run):
-    assets = read(run, "asset_event_damages", "Sim", "road_edges")
+    assets = read(run, "asset_event_damages", "Sim", "road_edges.parquet")
     r1 = assets[assets.id == "r1"]
     ead = read(run, "risk", "road_edges", "asset_expected_annual.parquet").set_index("id")
     assert ead.loc["r1", "expected_annual_damage_undefended_usd"] == pytest.approx(r1.damage_undefended_usd.sum() / YEARS)

@@ -82,8 +82,10 @@ layers, defended areas and OP file; see its README.
     prepared/events/{TYPE}/years/R{nn}.parquet         events_to_parquet: event_id, region, year
     prepared/events/haz_op_links.parquet               link_haz_op: haz_id, op.id, link (within|nearest), distance_m
     prepared/events/{TYPE}_haz_event_rp.parquet        haz_event_rp: haz_id, event.id, rp (geometric mean over OPs)
-    asset_event_damages/{TYPE}/{layer}/haz={HAZ}/part.parquet
-                                                       event_damages: one row per (asset, adm1, event) with depth > 0
+    {scratch}/asset_event_damages/haz={HAZ}.parquet    event_damages (intermediate, removed once gathered): every
+                                                       layer and event set for one HAZ, with type and layer columns
+    asset_event_damages/{TYPE}/{layer}.parquet         gather_damages: one row per (HAZ, asset, adm1, event) with
+                                                       depth > 0, sorted by HAZ
     event_losses/{TYPE}/{layer}/{haz,adm1,adm0}.parquet
                                                        aggregate_losses: one row per (region, event)
     risk/{layer}/{asset,haz,adm1,adm0}_expected_annual.parquet
@@ -97,20 +99,34 @@ the countries in `area.adm0`, whole, so a HAZ crossing a border is analysed
 on both sides. Only the asset chunks with features in the extent of those
 HAZs are split, and the split keeps pieces only in those HAZs.
 
+The HAZ is also the unit of computation, and the layer the unit an analyst
+reads. Each `event_damages` job writes one file for its HAZ, holding every
+layer and event set, to the scratch directory (`paths.scratch` in
+`config.json`; default `{paths.data}/scratch`). `gather_damages` then
+collects these into one table per event set and layer, and Snakemake removes
+the per-HAZ files (keep them with `--notemp`). That keeps the number of
+files small on network filestores: one per HAZ while running, and 2 per
+layer at the end.
+
 `split_assets` runs per layer and selected chunk (`split.chunks`): a chunk is
 a run of the prepared layer's row groups, so it covers a compact area. It
-splits only features in the selected HAZs' extent, and reads the HAZ polygons, defended areas and admin regions near the chunk, and reads the
-raster tiles holding its pieces' cells in `resources.split_assets_threads`
+splits only features in the selected HAZs' extent. It reads the HAZ
+polygons, defended areas and admin regions near the chunk, and the raster
+tiles holding its pieces' cells in `resources.split_assets_threads`
 threads; the highest RP map is read first, and lower RPs only where that is
 wet. There is one `event_damages` job per HAZ with any wet piece; it handles
 every layer and event set.
 
-The `exposure` and `asset_event_damages` directories each read as one dataset
-with a `haz` column:
+Each layer's `exposure` directory reads as one dataset, and its
+`asset_event_damages` table is one file; both have a `haz` column, and are
+sorted by HAZ, so filtering on one HAZ skips most row groups:
 
 ```python
 splits = gpd.read_parquet("processed_data/exposure/road_edges")
-damages = pd.read_parquet("processed_data/asset_event_damages/Sim/road_edges")
+damages = pd.read_parquet("processed_data/asset_event_damages/Sim/road_edges.parquet")
+one_haz = pd.read_parquet(
+    "processed_data/asset_event_damages/Sim/road_edges.parquet", filters=[("haz", "==", "500_13_5773")]
+)
 per_asset_event = damages.groupby(["id", "event_id"]).damage_undefended_usd.sum()
 ```
 

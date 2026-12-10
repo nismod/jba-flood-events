@@ -12,7 +12,7 @@ Example:
 
     python workflow/scripts/disconnection_events.py \
         --baseline_dir processed_data/disconnection/baseline \
-        --asset_events processed_data/asset_event_damages/Sim/road_edges \
+        --asset_events processed_data/asset_event_damages/Sim/road_edges.parquet \
         --threshold_m 0.5 --chunk 0 --n_chunks 20 \
         --output processed_data/disconnection/Sim/events/part-0.parquet
 """
@@ -24,14 +24,14 @@ import click
 import pandas as pd
 
 from jba_events.disconnection import IMPACT_VALUES, RouteNetwork
-from jba_events.sql import connect, read_haz_partitions
+from jba_events.sql import connect, read_parquet
 
 COLUMNS = ["event_id", "protection", "adm1", "adm0", *IMPACT_VALUES]
 
 
 @click.command()
 @click.option("--baseline_dir", required=True, type=click.Path(exists=True, file_okay=False))
-@click.option("--asset_events", required=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--asset_events", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--threshold_m", required=True, type=float)
 @click.option("--chunk", required=True, type=int)
 @click.option("--n_chunks", required=True, type=int)
@@ -41,7 +41,7 @@ def main(baseline_dir, asset_events, threshold_m, chunk, n_chunks, output):
     failed = connect().sql(
         f"""
         SELECT event_id, id, max(max_depth_defended_m) >= {float(threshold_m)} AS fails_defended
-        FROM {read_haz_partitions(asset_events)}
+        FROM {read_parquet([asset_events])}
         WHERE hash(event_id) % {int(n_chunks)} = {int(chunk)} AND max_depth_m >= {float(threshold_m)}
         GROUP BY event_id, id
         ORDER BY event_id

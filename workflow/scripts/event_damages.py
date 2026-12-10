@@ -5,6 +5,12 @@ periods from `haz_event_rp.py`. Depths are interpolated from the mapped RP
 depths of each piece's cell (see `jba_events.depth`), then pieces are summed
 to one row per (asset, adm1, event); see `jba_events.damage.asset_event_chunks`.
 
+Writes one file for the HAZ, holding every layer and event set: the columns
+of `jba_events.damage.asset_event_schema` after `haz`, `type` and `layer`,
+with `id` and `event_id` as strings, and rows grouped by layer and event set
+(each group in its own row groups). It is an intermediate file:
+`gather_damages.py` collects these into one table per event set and layer.
+
 The piece-by-event table isn't stored. Rebuild it when needed with
 `jba_events.damage.piece_event_table`.
 
@@ -17,7 +23,7 @@ Example:
         --rp 20 --rp 50 --rp 100 --rp 200 --rp 500 --rp 1500 --horp 11 --growth_curve_k -0.163 \
         --cost_template 'processed_data/costs/{layer}.csv' \
         --curves_template 'processed_data/curves/{asset_type}' \
-        --output_template 'processed_data/asset_event_damages/{TYPE}/{layer}/haz=500_13_19495/part.parquet'
+        --output scratch/asset_event_damages/haz=500_13_19495.parquet
 """
 
 import logging
@@ -67,42 +73,51 @@ def read_haz_pieces(con, pieces_dir: str, haz_id: str, columns) -> tuple[pd.Data
               help="Shape of the defence growth curve; see jba_events.defences")
 @click.option("--cost_template", required=True, help="Cost table path, with {layer}")
 @click.option("--curves_template", required=True, help="Damage curve directory, with {asset_type}")
-@click.option("--output_template", required=True, help="Output path, with {TYPE} and {layer}")
+@click.option("--output", required=True, type=click.Path(dir_okay=False))
 def main(haz_id, layers, event_types, pieces_template, haz_event_rp_template, rps, horp, growth_curve_k,
-         cost_template, curves_template, output_template):
+         cost_template, curves_template, output):
     con = connect()
     events = {}
     for event_type in event_types:
         path = haz_event_rp_template.format(TYPE=event_type)
         table = pd.read_parquet(path, filters=[(HAZ_ID, "==", str(haz_id))], columns=[EVENT_ID, "rp"])
-        events[event_type] = (table, pq.read_schema(path).field(EVENT_ID).type)
+        table[EVENT_ID] = table[EVENT_ID].astype(str)
+        events[event_type] = table
         logging.info("%s: %d events for HAZ %s", event_type, len(table), haz_id)
 
-    for layer in layers:
-        depth_cols = [depth_column(rp) for rp in sorted(rps)]
-        pieces_dir = pieces_template.format(layer=layer)
-        splits, id_type = read_haz_pieces(
-            con, pieces_dir, haz_id, ["split_id", "id", "adm1", "cost_type", "size", "sop", *depth_cols]
-        )
-        costing = PieceCosting(
-            splits, rps, horp, layer_kind(layer), layer,
-            cost_table=cost_template.format(layer=layer),
-            curves_dir=curves_template.format(asset_type=layer_asset_type(layer)),
-            growth_curve_k=growth_curve_k,
-        )
-        for event_type, (table, event_id_type) in events.items():
-            output = output_template.format(TYPE=event_type, layer=layer)
-            os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
-            schema = asset_event_schema(event_id_type, id_type)
-            n_rows = 0
-            with pq.ParquetWriter(output, schema) as writer:
+    schema = haz_schema()
+    os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
+    with pq.ParquetWriter(output, schema) as writer:
+        for layer in layers:
+            depth_cols = [depth_column(rp) for rp in sorted(rps)]
+            splits, _ = read_haz_pieces(
+                con, pieces_template.format(layer=layer), haz_id,
+                ["split_id", "id", "adm1", "cost_type", "size", "sop", *depth_cols],
+            )
+            splits["id"] = splits["id"].astype(str)
+            costing = PieceCosting(
+                splits, rps, horp, layer_kind(layer), layer,
+                cost_table=cost_template.format(layer=layer),
+                curves_dir=curves_template.format(asset_type=layer_asset_type(layer)),
+                growth_curve_k=growth_curve_k,
+            )
+            for event_type, table in events.items():
+                n_rows = 0
                 for chunk in asset_event_chunks(costing, table, EVENT_ID):
+                    chunk.insert(0, "layer", layer)
+                    chunk.insert(0, "type", event_type)
+                    chunk.insert(0, "haz", str(haz_id))
                     writer.write_table(pa.Table.from_pandas(chunk, schema=schema, preserve_index=False))
                     n_rows += len(chunk)
-                if n_rows == 0:
-                    writer.write_table(schema.empty_table())
-            logging.info("%s %s: %d wet pieces, wrote %d (asset, event) rows", event_type, layer, len(costing), n_rows)
+                logging.info(
+                    "%s %s: %d wet pieces, wrote %d (asset, event) rows", event_type, layer, len(costing), n_rows
+                )
 
+
+def haz_schema() -> pa.Schema:
+    """Schema of the per-HAZ file: haz, type, layer, then the (asset, adm1, event) columns."""
+    columns = asset_event_schema(pa.string(), pa.string())
+    return pa.schema([("haz", pa.string()), ("type", pa.string()), ("layer", pa.string()), *columns])
 
 if __name__ == "__main__":
     logging.basicConfig(format="%(asctime)s %(filename)s %(message)s", level=logging.INFO)

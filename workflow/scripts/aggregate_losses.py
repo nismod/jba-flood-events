@@ -8,7 +8,7 @@ per (region, event). An event that spans several HAZs has one row per HAZ in
 Example:
 
     python workflow/scripts/aggregate_losses.py \
-        --asset_events processed_data/asset_event_damages/Sim/road_edges \
+        --asset_events processed_data/asset_event_damages/Sim/road_edges.parquet \
         --admin_path processed_data/admin/adm1.gpkg --adm1_column shapeID --adm0_column shapeGroup \
         --output_dir processed_data/event_losses/Sim/road_edges
 """
@@ -21,7 +21,7 @@ import pandas as pd
 
 from jba_events.damage import ASSET_EVENT_VALUES
 from jba_events.io import read_attributes
-from jba_events.sql import connect, copy_to_parquet, ident, read_haz_partitions
+from jba_events.sql import connect, copy_to_parquet, ident, read_parquet
 
 
 def read_adm_lookup(admin_path, adm1_column, adm0_column) -> pd.DataFrame:
@@ -33,7 +33,7 @@ def read_adm_lookup(admin_path, adm1_column, adm0_column) -> pd.DataFrame:
 
 
 @click.command()
-@click.option("--asset_events", required=True, type=click.Path(exists=True, file_okay=False))
+@click.option("--asset_events", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--admin_path", default=None, type=click.Path(exists=True, dir_okay=False))
 @click.option("--adm1_column", default=None)
 @click.option("--adm0_column", default=None)
@@ -41,7 +41,7 @@ def read_adm_lookup(admin_path, adm1_column, adm0_column) -> pd.DataFrame:
 def main(asset_events, admin_path, adm1_column, adm0_column, output_dir):
     con = connect()
     con.register("adm_lookup", read_adm_lookup(admin_path, adm1_column, adm0_column))
-    source = read_haz_partitions(asset_events)
+    source = read_parquet([asset_events])
     sums = ", ".join(f"sum({ident(v)}) AS {ident(v)}" for v in ASSET_EVENT_VALUES)
 
     queries = {

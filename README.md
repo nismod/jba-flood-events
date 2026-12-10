@@ -24,7 +24,10 @@ The JBA Global Flood Model 2020 data (event sets, undefended flood maps,
 defended areas and HAZ polygons) is on the SoGE server at
 `/soge-home/projects/mistral/JBA_flood_datasets/global_2021`. Set
 `paths.incoming_data` and `paths.data` in `config.json` to the incoming and
-processed folders. `workflow/preprocess/` has the hand-run scripts that build
+processed folders, and optionally `paths.scratch` to a directory for
+intermediate files (default `{paths.data}/scratch`; local disk is fastest on
+one machine). Set `area.adm0` in `workflow/config.yaml` to the countries to
+analyse. `workflow/preprocess/` has the hand-run scripts that build
 the processed inputs; the Snakefile downloads the rest (population, urban
 centres, damage curves and costs). `tests/conftest.py` builds a small
 synthetic dataset.

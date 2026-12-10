@@ -16,7 +16,7 @@ Example:
 
     python workflow/scripts/risk_metrics.py --years 10000 \
         --probability 0.01 --probability 0.001 \
-        --asset_events processed_data/asset_event_damages/Sim/road_edges \
+        --asset_events processed_data/asset_event_damages/Sim/road_edges.parquet \
         --event_losses_dir processed_data/event_losses/Sim/road_edges \
         --output_dir processed_data/risk/road_edges
 """
@@ -28,7 +28,7 @@ import click
 
 from jba_events.damage import ASSET_EVENT_VALUES
 from jba_events.risk import exceedance_table, expected_annual, register_event_years
-from jba_events.sql import connect, ident, read_haz_partitions, read_parquet
+from jba_events.sql import connect, ident, read_parquet
 
 LEVEL_KEYS = {"haz": ["haz"], "adm1": ["adm1", "adm0"], "adm0": ["adm0"]}
 
@@ -40,7 +40,7 @@ LEVEL_KEYS = {"haz": ["haz"], "adm1": ["adm1", "adm0"], "adm0": ["adm0"]}
     "--value", "values", multiple=True,
     help="Value columns to report; default: all summed values of the asset-event table",
 )
-@click.option("--asset_events", default=None, type=click.Path(exists=True, file_okay=False))
+@click.option("--asset_events", default=None, type=click.Path(exists=True, dir_okay=False))
 @click.option("--event_losses_dir", "loss_dirs", required=True, multiple=True, type=click.Path(exists=True, file_okay=False))
 @click.option(
     "--event_years", "event_years_paths", multiple=True, type=click.Path(exists=True, dir_okay=False),
@@ -59,7 +59,7 @@ def main(years, probabilities, values, asset_events, loss_dirs, event_years_path
         # an asset can have rows in several HAZs and admin regions for one event
         con.execute(
             f"CREATE TEMP TABLE asset_events AS SELECT id, event_id, {sums} "
-            f"FROM {read_haz_partitions(asset_events)} GROUP BY id, event_id"
+            f"FROM {read_parquet([asset_events])} GROUP BY id, event_id"
         )
         relations["asset"] = (["id"], "asset_events")
     for level, keys in LEVEL_KEYS.items():

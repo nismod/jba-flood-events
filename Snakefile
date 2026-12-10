@@ -20,7 +20,9 @@ workflow-design.md.
     events_to_parquet    per set, region   JBA regional event CSVs to Parquet, checked; event years
     link_haz_op          once              HAZ -> OP links (within, else nearest within limit)
     haz_event_rp         per event set     (HAZ, event) -> RP, geometric mean over OPs
-    event_damages        per HAZ           depth and damage per (asset, adm1, event), all layers and event sets
+    event_damages        per HAZ           depth and damage per (asset, adm1, event), all layers and event sets,
+                                           to one intermediate file in the scratch directory
+    gather_damages       per set, layer    the per-HAZ files to one table, sorted by HAZ
     aggregate_losses     per set, layer    event losses by HAZ, adm1, adm0
     risk_metrics         per layer + all   expected annual and exceedance values (annual totals per region)
     qa_summary           once              exposure per layer and HAZ
@@ -49,6 +51,9 @@ if os.path.exists(PATHS_FILE):
         config["paths"] = json.load(fh)["paths"]
 
 DATA = config["paths"]["data"]
+# Intermediate files; local disk is fastest for a single machine, a shared
+# directory for a cluster
+SCRATCH = config["paths"].get("scratch") or os.path.join(DATA, "scratch")
 INCOMING = config["paths"]["incoming_data"]
 DAMAGE = config["damage"]
 DISCONNECTION = config["disconnection"]
@@ -109,8 +114,11 @@ HAZ_EVENT_RP = data_path("prepared", "events", "{TYPE}_haz_event_rp.parquet")
 EVENT_RP_PARQUET = data_path("prepared", "events", "{TYPE}", "rp", "{region}.parquet")
 EVENT_YEARS = data_path("prepared", "events", "{TYPE}", "years", "{region}.parquet")
 # Hive-partitioned: one directory per (TYPE, layer), read whole by the aggregation rules
-ASSET_EVENTS_DIR = data_path("asset_event_damages", "{TYPE}", "{layer}")
-ASSET_EVENTS = os.path.join(ASSET_EVENTS_DIR, "haz={HAZ}", "part.parquet")
+# Per-HAZ damage files (all layers and event sets) are intermediate: written
+# to the scratch directory and removed once gathered into one table per
+# (event set, layer)
+HAZ_DAMAGES = os.path.join(SCRATCH, "asset_event_damages", "haz={HAZ}.parquet")
+ASSET_EVENTS = data_path("asset_event_damages", "{TYPE}", "{layer}.parquet")
 EVENT_LOSSES = data_path("event_losses", "{TYPE}", "{layer}")
 COST_TABLE = data_path(DAMAGE["cost_path"])
 CURVES_DIR = data_path(DAMAGE["curves_dir"])
@@ -260,7 +268,7 @@ def hazs():
 rule all:
     default_target: True
     input:
-        lambda wc: expand(ASSET_EVENTS, TYPE=TYPES, layer=LAYERS, HAZ=hazs()),
+        expand(ASSET_EVENTS, TYPE=TYPES, layer=LAYERS),
         expand(os.path.join(EVENT_LOSSES, "{level}.parquet"), TYPE=TYPES, layer=LAYERS, level=LEVELS),
         [risk_outputs(data_path("risk", layer), ["asset", *LEVELS]) for layer in LAYERS],
         risk_outputs(data_path("risk", "all"), LEVELS),
@@ -435,12 +443,11 @@ rule event_damages:
         costs=rules.validate_inputs.input.costs,
         curves=rules.validate_inputs.input.curves,
     output:
-        expand(ASSET_EVENTS, TYPE=TYPES, layer=LAYERS, allow_missing=True),
+        temp(HAZ_DAMAGES),
     params:
         layers=flags("layer", LAYERS),
         types=flags("type", TYPES),
         rps=flags("rp", RPS),
-        output_template=lambda wc: ASSET_EVENTS.replace("{HAZ}", wc.HAZ),
     resources:
         mem_mb=config["resources"]["event_damages_mem_mb"],
     shell:
@@ -449,26 +456,42 @@ rule event_damages:
             --pieces_template '{PIECES_DIR}' --haz_event_rp_template '{HAZ_EVENT_RP}' \
             {params.rps} --horp {config[hazard][horp]} \
             --growth_curve_k {config[defended][growth_curve_k]} --cost_template '{COST_TABLE}' \
-            --curves_template '{CURVES_DIR}' --output_template '{params.output_template}'
+            --curves_template '{CURVES_DIR}' --output {output}
+        """
+
+
+rule gather_damages:
+    """One event set and layer from every per-HAZ damage file, sorted by HAZ."""
+    input:
+        script="workflow/scripts/gather_damages.py",
+        hazs=lambda wc: expand(HAZ_DAMAGES, HAZ=hazs()),
+    output:
+        ASSET_EVENTS,
+    resources:
+        mem_mb=config["resources"]["risk_mem_mb"],
+    params:
+        memory=duckdb_memory,
+    shell:
+        """
+        python {input.script} --type {wildcards.TYPE} --layer {wildcards.layer}             --memory_limit {params.memory} --temp_directory {SCRATCH}/duckdb             --output {output} {input.hazs}
         """
 
 
 rule aggregate_losses:
     input:
         script="workflow/scripts/aggregate_losses.py",
-        parts=lambda wc: expand(ASSET_EVENTS, TYPE=wc.TYPE, layer=wc.layer, HAZ=hazs()),
+        asset_events=ASSET_EVENTS,
         admin=[ADMIN_PATH] if ADMIN_PATH else [],
     output:
         expand(os.path.join(EVENT_LOSSES, "{level}.parquet"), level=LEVELS, allow_missing=True),
     params:
-        asset_events=ASSET_EVENTS_DIR,
         admin=admin_flags(),
         output_dir=EVENT_LOSSES,
     resources:
         mem_mb=config["resources"]["risk_mem_mb"],
     shell:
         """
-        python {input.script} --asset_events {params.asset_events} {params.admin} \
+        python {input.script} --asset_events {input.asset_events} {params.admin} \
             --output_dir {params.output_dir}
         """
 
@@ -476,13 +499,12 @@ rule aggregate_losses:
 rule risk_metrics:
     input:
         script="workflow/scripts/risk_metrics.py",
-        parts=lambda wc: expand(ASSET_EVENTS, TYPE=RISK_TYPE, layer=wc.layer, HAZ=hazs()),
+        asset_events=expand(ASSET_EVENTS, TYPE=RISK_TYPE, allow_missing=True),
         losses=expand(os.path.join(EVENT_LOSSES, "{level}.parquet"), TYPE=RISK_TYPE, level=LEVELS, allow_missing=True),
         event_years=RISK_EVENT_YEARS,
     output:
         risk_outputs(data_path("risk", "{layer}"), ["asset", *LEVELS]),
     params:
-        asset_events=lambda wc: ASSET_EVENTS_DIR.format(TYPE=RISK_TYPE, layer=wc.layer),
         losses_dir=lambda wc: EVENT_LOSSES.format(TYPE=RISK_TYPE, layer=wc.layer),
         output_dir=lambda wc: data_path("risk", wc.layer),
     resources:
@@ -490,7 +512,7 @@ rule risk_metrics:
     shell:
         """
         python {input.script} --years {config[risk][years]} {PROBABILITY_FLAGS} \
-            --asset_events {params.asset_events} --event_losses_dir {params.losses_dir} \
+            --asset_events {input.asset_events} --event_losses_dir {params.losses_dir} \
             {YEARS_FLAGS} --output_dir {params.output_dir}
         """
 
@@ -676,16 +698,14 @@ rule disconnection_events:
     input:
         script="workflow/scripts/disconnection_events.py",
         baseline=rules.disconnection_baseline.output,
-        parts=lambda wc: expand(ASSET_EVENTS, TYPE=wc.TYPE, layer=NETWORK_LAYER, HAZ=hazs()),
+        asset_events=lambda wc: ASSET_EVENTS.format(TYPE=wc.TYPE, layer=NETWORK_LAYER),
     output:
         DISCONNECTION_EVENTS,
-    params:
-        asset_events=lambda wc: ASSET_EVENTS_DIR.format(TYPE=wc.TYPE, layer=NETWORK_LAYER),
     resources:
         mem_mb=config["resources"]["disconnection_mem_mb"],
     shell:
         """
-        python {input.script} --baseline_dir {DISCONNECTION_BASELINE} --asset_events {params.asset_events} \
+        python {input.script} --baseline_dir {DISCONNECTION_BASELINE} --asset_events {input.asset_events} \
             --threshold_m {DISCONNECTION[depth_threshold_m]} --chunk {wildcards.chunk} \
             --n_chunks {DISCONNECTION[chunks]} --output {output}
         """
@@ -727,14 +747,12 @@ rule network_criticality_summary:
     input:
         script="workflow/scripts/network_criticality_summary.py",
         parts=expand(CRITICALITY_PARTS, chunk=range(DISCONNECTION["criticality_chunks"])),
-        events=lambda wc: expand(ASSET_EVENTS, TYPE=RISK_TYPE, layer=NETWORK_LAYER, HAZ=hazs()),
+        asset_events=ASSET_EVENTS.format(TYPE=RISK_TYPE, layer=NETWORK_LAYER),
     output:
         data_path("disconnection", "criticality.parquet"),
-    params:
-        asset_events=ASSET_EVENTS_DIR.format(TYPE=RISK_TYPE, layer=NETWORK_LAYER),
     shell:
         """
-        python {input.script} --asset_events {params.asset_events} \
+        python {input.script} --asset_events {input.asset_events} \
             --threshold_m {DISCONNECTION[depth_threshold_m]} --years {config[risk][years]} \
             --output {output} {input.parts}
         """
