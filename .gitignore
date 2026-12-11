@@ -148,6 +148,10 @@ bak/*
 *.tar.xz
 *.tif
 config.json
+results*
+sync*
+cluster*
+notes
 
 # Work in progress
 workflow/scripts/old
