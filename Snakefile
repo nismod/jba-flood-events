@@ -393,12 +393,14 @@ rule events_to_parquet:
         years=EVENT_YEARS,
     params:
         memory_limit=duckdb_memory,
+        # Only the risk event set's years are used (annual exceedance)
+        require_years=lambda wc: "--require_years" if wc.TYPE == RISK_TYPE else "",
     resources:
         mem_mb=12000,
     shell:
         """
         python {input.script} --region {wildcards.region} --rp_csv {input.rp} --info_csv {input.info} \
-            --rp_output {output.rp} --years_output {output.years} --memory_limit {params.memory_limit}
+            --rp_output {output.rp} --years_output {output.years} --memory_limit {params.memory_limit} {params.require_years}
         """
 
 
