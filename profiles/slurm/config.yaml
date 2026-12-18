@@ -1,0 +1,36 @@
+# Snakemake profile for SLURM (requires snakemake>=8 and
+# snakemake-executor-plugin-slurm). Run with:
+#
+#     snakemake --profile profiles/slurm all
+#
+# Set slurm_partition / slurm_account for your cluster.
+executor: slurm
+jobs: 200
+latency-wait: 60
+rerun-incomplete: true
+printshellcmds: true
+default-resources:
+  mem_mb: 4000
+  runtime: 60
+  # slurm_partition: "short"
+  # slurm_account: "my-account"
+set-resources:
+  prepare_assets:
+    runtime: 240
+  haz_event_rp:
+    runtime: 120
+  validate_inputs:
+    runtime: 120
+  aggregate_losses:
+    runtime: 120
+  risk_metrics:
+    runtime: 240
+  disconnection_baseline:
+    runtime: 480
+  disconnection_events:
+    runtime: 480
+# Run the per-HAZ damage jobs (a few seconds each) 10 to a SLURM submission
+groups:
+  event_damages: per_haz
+group-components:
+  per_haz: 10

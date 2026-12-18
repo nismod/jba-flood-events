@@ -1,9 +1,8 @@
- {
-    "comment": "Copy this file to `config.json` and edit for your local setup. `incoming_data` is the path to the directory of input data, as provided - e.g. `~/data/argentina-transport/C Incoming Data/`. `data` is the path to the directory of working data, input/output by these scripts. `figures` is the path to output figures.",
+{
+    "comment": "Copy this file to `config.json` and edit for your local setup. `incoming_data` is the directory of input data, as provided. `data` is the directory of working data, read and written by the workflow. `scratch` (optional; default data/scratch) holds intermediate files, removed once used: local disk is fastest on one machine, a shared directory is needed on a cluster.",
     "paths": {
         "incoming_data": "incoming_data",
         "data": "processed_data",
-        "figures": "figures",
-        "results": "results"
+        "scratch": "scratch"
     }
 }

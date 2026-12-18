@@ -4,20 +4,33 @@ channels:
   - conda-forge
 dependencies:
   - python=3.12
+  # the jba-events package (pyproject.toml); listed here so conda installs them
+  - affine
+  - click
   - geopandas
+  - numpy
+  - openpyxl
+  - pandas
+  - pyarrow
+  - pyogrio
+  - pyproj
+  - python-duckdb
+  - rasterio
+  - scipy
+  - shapely
+  # building snkit's Rust kernel (the network extra)
+  - rust
+  # workflow and tests
+  - bioconda::snakemake
+  - pytest
+  # notebooks
   - ipykernel
   - jupyter
   - matplotlib
-  - numpy
-  - pandas
-  - pyarrow
-  - rasterio
-  - rioxarray
-  - scipy
-  - scikit-learn
   - seaborn
   - tqdm
-  - bioconda::snakemake
   - pip
   - pip:
     - nismod-snail
+    - snakemake-executor-plugin-slurm
+    - -e .[network]

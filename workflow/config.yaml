@@ -1,8 +1,173 @@
-
+# Method parameters for the Snakefile.
+#
+# Data paths come from `config.json` at the repository root (copy
+# `config.example.json`), shared with the preprocessing scripts. The `paths`
+# below are used only if there is no `config.json`.
 paths:
-    incoming_data: "C:/Users/cenv1075/Desktop/DataFolders/JBA_flooding/incoming_data"
-    data: "C:/Users/cenv1075/Desktop/DataFolders/JBA_flooding/processed_data"
-    figures: "C:/Users/cenv1075/Desktop/DataFolders/JBA_flooding/figures"
-    results: "C:/Users/cenv1075/Desktop/DataFolders/JBA_flooding/results"
+  incoming_data: "incoming_data"
+  data: "processed_data"
 
+hazard:
+  # Undefended fluvial return period maps, relative to paths.data
+  rp_path: "hazard/flrf_ud_Q{RP}.tif"
+  return_periods: [20, 50, 100, 200, 500, 1500]
+  # Hazard onset return period: zero depth at or below this RP for cells
+  # first wet at the lowest mapped RP. Cells first wet at a higher mapped RP
+  # start at the mean of that RP and the one below it (see README).
+  horp: 11
 
+haz:
+  path: "basins/haz_500.gpkg"
+  id_column: "T500_ID"
+  # Polygons sharing an ID (cross-border HAZs split by country) are one HAZ.
+  # HAZs of these types are skipped: Coast HAZs are catch-alls spanning many
+  # countries, so their windows would be huge.
+  type_column: "T500_Type"
+  exclude_types: ["Coast"]
+
+events:
+  types: ["Obs", "Sim"]
+  # JBA regional event files, relative to paths.incoming_data: one folder per
+  # region (R01 ... R16) holding {TYPE}EventRp_<date>.csv and
+  # {TYPE}EventInfo_<date>.csv. Each region is converted to Parquet once.
+  source_dir: "global_2021/GlobalEventSet"
+  # Regions to convert; empty means every region folder in source_dir
+  regions: []
+  # Relative to paths.data
+  op_path: "events/RiverOpInfo.gpkg"
+  # A HAZ with no OP inside takes the nearest OP within this distance
+  nearest_op_max_distance_m: 100000
+  # CRS used to measure that distance (Africa Equidistant Conic)
+  distance_crs: "ESRI:102023"
+
+assets:
+  # Continental layers, relative to paths.data; {layer} is e.g. road_edges
+  source_path: "infrastructure/africa_{layer}_network.parquet"
+  # Layers to run. Leave empty to use every source file that matches
+  # source_path and ends in _edges, _nodes or _polygons.
+  # Costed layers follow jba_events.cost_type. airport_polygons, airport_nodes
+  # and airport_terminal_nodes overlap the terminal and field polygons;
+  # road_nodes are junctions of the road edges; iww_nodes and maritime_nodes
+  # are points for the IWW and port polygons. Repeated or null IDs (features
+  # of one facility) are made unique by prepare_assets.
+  layers:
+    - road_edges
+    - railway_edges
+    - railway_nodes
+    - airport_terminal_polygons
+    - airport_field_polygons
+    - iww_polygons
+    - maritime_polygons
+  id_column: "id"
+
+defended:
+  # Relative to paths.data; set to null to skip defended areas
+  path: "defended_areas/defended_areas.gpkg"
+  sop_column: "JBA_SoP"
+  # Above the SoP, the effective RP is read from JBA's flow growth curve
+  # (Generalised Logistic); this is its shape parameter, fitted to Table 3 of
+  # the JBA Global Flood Model 2020 technical report. See jba_events.defences.
+  growth_curve_k: -0.163
+
+damage:
+  # Relative to paths.data: costs/{layer}.csv and curves/{asset_type}/{cost_type}.csv
+  cost_path: "costs/{layer}.csv"
+  curves_dir: "curves/{asset_type}"
+  # Repository CSV mapping each (layer, cost_type) to a Nirandjan et al. (2024)
+  # curve and cost; build_vulnerability writes costs and curves from it. A row
+  # with no curve_id is exposure-only. Set to null to supply costs and curves
+  # by hand instead.
+  vulnerability_mapping: "workflow/vulnerability_mapping.csv"
+  # Nirandjan et al. (2024) database (Zenodo 13889558), downloaded to
+  # paths.incoming_data/{vulnerability_dir}
+  vulnerability_dir: "nirandjan-2024-vulnerability"
+  vulnerability_urls:
+    curves: "https://zenodo.org/records/13889558/files/Table_D2_Hazard_Fragility_and_Vulnerability_Curves_V1.1.0.xlsx?download=1"
+    costs: "https://zenodo.org/records/13889558/files/Table_D3_Costs_V1.1.0.xlsx?download=1"
+  # Database costs are 2020 euros; one fixed rate converts them (2020 annual
+  # average EUR/USD). No regional price scaling.
+  eur_to_usd: 1.142
+
+admin:
+  # Admin-1 polygons with an admin-0 attribute (geoBoundaries CGAZ ADM1, made by prepare_admin), relative
+  # to paths.data. Set path to null to skip admin aggregation.
+  path: "admin/adm1.gpkg"
+  adm1_column: "shapeID"
+  adm0_column: "shapeGroup"
+  # geoBoundaries CGAZ ADM1, relative to paths.incoming_data. Converted to
+  # path by the prepare_admin rule. The GeoJSON is used because the CGAZ
+  # GeoPackage lacks shapeID and shapeGroup.
+  source_path: "geoboundaries-cgaz/geoBoundariesCGAZ_ADM1.geojson"
+
+risk:
+  # Event set used for expected annual and exceedance values
+  event_type: "Sim"
+  # Years the event set represents
+  years: 10000
+  # "annual": exceedance of each simulated year's summed losses, per JBA
+  # region (start.year in {TYPE}EventInfo). "occurrence": exceedance of the
+  # largest single event. Expected annual values are the same either way.
+  exceedance_basis: "annual"
+  # Annual exceedance probabilities to report (1/p is the return period)
+  exceedance_probabilities: [0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001]
+
+disconnection:
+  # Draft population-disconnected and detour metrics, and static criticality;
+  # set enabled to false to skip
+  enabled: true
+  network_layer: "road_edges"
+  # With area.adm0 set, the network is clipped to roads within this distance
+  # of those countries (so routes and detours may cross a border), and only
+  # population in those countries is counted
+  area_buffer_m: 50000
+  # An asset fails when its maximum flood depth reaches this (m)
+  depth_threshold_m: 0.5
+  # JRC GHS-POP 2020 at 30 arcseconds (about 1 km) in EPSG:4326, the CRS of
+  # the hazard grid, so no reprojection is needed; relative to paths.data
+  population_path: "population/GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.tif"
+  # Downloaded to paths.incoming_data/ghsl/ if population_path is missing
+  population_url: "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_POP_GLOBE_R2023A/GHS_POP_E2020_GLOBE_R2023A_4326_30ss/V1-0/GHS_POP_E2020_GLOBE_R2023A_4326_30ss_V1_0.zip"
+  # JRC GHSL Urban Centre Database, relative to paths.data
+  centres_path: "population/GHS_UCDB.gpkg"
+  # Downloaded to paths.incoming_data/ghsl/ if centres_path is missing; the
+  # general-characteristics layer is converted to centres_path
+  centres_url: "https://jeodpp.jrc.ec.europa.eu/ftp/jrc-opendata/GHSL/GHS_UCDB_GLOBE_R2024A/GHS_UCDB_GLOBE_R2024A/V1-1/GHS_UCDB_GLOBE_R2024A_V1_1.zip"
+  # GeoPackage in the zip, and its layer converted to centres_path
+  centres_member: "GHS_UCDB_GLOBE_R2024A.gpkg"
+  centres_layer: "GHS_UCDB_THEME_GENERAL_CHARACTERISTICS_GLOBE_R2024A"
+  centre_id_column: "ID_UC_G0"
+  # Metric CRS used to blend population and centres into the roads (snapping
+  # distances are measured in it; route lengths are geodesic)
+  network_crs: "ESRI:102023"
+  # Furthest a population cell or urban centre may be from a road (m)
+  max_snap_m: 5000
+  # Road ends this close are joined, and a blended point this close to a road
+  # end connects to the end rather than splitting the road (m)
+  node_tolerance_m: 1.0
+  # Events, and assets for static criticality, are processed in this many parallel chunks
+  chunks: 20
+  criticality_chunks: 20
+
+area:
+  # Admin-0 codes (admin.adm0_column of admin.path) to analyse. Every HAZ with
+  # any polygon in these countries is kept whole, across borders, and only
+  # asset chunks with features in the extent of those HAZs are split. Empty:
+  # every HAZ.
+  adm0: ["KEN"]
+
+split:
+  # split_assets jobs per layer: each takes a run of the prepared layer's row
+  # groups (about 20,000 features each). Layers not listed get default_chunks.
+  default_chunks: 1
+  chunks:
+    road_edges: 64
+    railway_edges: 4
+
+resources:
+  # up to 11 GB measured for continent-wide single-chunk layers (railway nodes)
+  split_assets_mem_mb: 12000
+  # threads reading hazard raster tiles in each split_assets job
+  split_assets_threads: 4
+  event_damages_mem_mb: 8000
+  risk_mem_mb: 32000
+  disconnection_mem_mb: 32000
