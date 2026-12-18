@@ -48,6 +48,20 @@ Estimated on 10 December 2026:
 Intermediate per-HAZ damage files go to `paths.scratch` and are removed once
 gathered. Keep them with `--notemp`.
 
+### Figures
+
+Once `all` has finished, draw the figures for the area into
+`data/processed/figures/`:
+
+```bash
+snakemake --profile profiles/local plots --allowed-rules plots plot_area plot_haz_correlation
+```
+
+`--allowed-rules` redraws only the figures from the outputs already there.
+Without it, Snakemake may rerun upstream jobs whose inputs look newer, for
+example after copying results from another machine, which changes file
+times. Leave it out if the run outputs really are out of date.
+
 ## On a new server, with SLURM
 
 ### 1. Code and environment

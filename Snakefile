@@ -28,11 +28,16 @@ workflow-design.md.
     qa_summary           once              exposure per layer and HAZ
     disconnection_*      draft             population disconnected and detoured per event, and its risk
     network_criticality  draft, static     per asset: population disconnected or detoured if it alone fails
+    plot_*               once              figures for an area run (target: plots)
 
 Run everything:
 
     snakemake --profile profiles/local all     # one machine
     snakemake --profile profiles/slurm all     # SLURM
+
+and then the figures, for an area run (area.adm0):
+
+    snakemake --profile profiles/local plots
 """
 
 import json
@@ -97,6 +102,7 @@ else:
 localrules:
     all,
     all_splits,
+    plots,
     download_vulnerability,
     download_population,
     download_centres,
@@ -774,4 +780,81 @@ rule network_criticality_summary:
         python {input.script} --asset_events {input.asset_events} \
             --threshold_m {DISCONNECTION[depth_threshold_m]} --years {config[risk][years]} \
             --output {output} {input.parts}
+        """
+
+
+# Figures for an area run, from the risk outputs. Not part of `all`; run the
+# `plots` target once the run is done. They summarise per country, so need
+# area.adm0.
+
+FIGURES = data_path("figures")
+AREA_FIGURES = [
+    "ead_by_country.png",
+    "defences_by_country.png",
+    "exceedance.png",
+    "haz_ead_map.png",
+    "top_assets.png",
+    "annual_ecdf.png",
+] + (["disconnection.png"] if DISCONNECTION["enabled"] else [])
+RISK_TYPE_YEARS = expand(EVENT_YEARS, TYPE=RISK_TYPE, region=REGIONS)
+
+
+rule plots:
+    input:
+        expand(os.path.join(FIGURES, "{figure}"), figure=AREA_FIGURES),
+        os.path.join(FIGURES, "haz_correlation.png"),
+
+
+rule plot_area:
+    """Per-country damage, exceedance, ECDF of annual totals, HAZ map, top assets and draft disconnection."""
+    input:
+        script="workflow/scripts/plot_area.py",
+        area=AREA_CHUNKS,
+        haz=AREA_HAZ,
+        layer_risk=[
+            data_path("risk", layer, f"{level}_expected_annual.parquet") for layer in LAYERS for level in ["asset", "adm0"]
+        ],
+        all_risk=risk_outputs(data_path("risk", "all"), ["haz", "adm0"]),
+        losses=expand(os.path.join(EVENT_LOSSES, "adm0.parquet"), TYPE=RISK_TYPE, layer=LAYERS),
+        event_years=RISK_TYPE_YEARS,
+        disconnection=(
+            [
+                *expand(DISCONNECTION_EVENTS, TYPE=RISK_TYPE, chunk=range(DISCONNECTION["chunks"])),
+                *rules.disconnection_risk.output,
+            ]
+            if DISCONNECTION["enabled"]
+            else []
+        ),
+        admin=[ADMIN_PATH] if ADMIN_PATH else [],
+    output:
+        expand(os.path.join(FIGURES, "{figure}"), figure=AREA_FIGURES),
+    params:
+        admin=f"--admin {ADMIN_PATH}" if ADMIN_PATH else "",
+    resources:
+        mem_mb=8000,
+    shell:
+        """
+        python {input.script} --data {DATA} --out {FIGURES} {params.admin} \
+            --type {RISK_TYPE} --years {config[risk][years]}
+        """
+
+
+rule plot_haz_correlation:
+    """HAZ x HAZ correlation of annual hazard and loss, in Hilbert-curve order (first attempt)."""
+    input:
+        script="workflow/scripts/plot_haz_correlation.py",
+        haz=AREA_HAZ,
+        haz_event_rp=expand(HAZ_EVENT_RP, TYPE=RISK_TYPE),
+        losses=expand(os.path.join(EVENT_LOSSES, "haz.parquet"), TYPE=RISK_TYPE, layer=LAYERS),
+        event_years=RISK_TYPE_YEARS,
+    output:
+        figure=os.path.join(FIGURES, "haz_correlation.png"),
+        matrices=data_path("correlation", "haz_correlation.npz"),
+    resources:
+        # 4.6 GB measured for 2,221 HAZs; grows with the square of the HAZ count
+        mem_mb=8000,
+    shell:
+        """
+        python {input.script} --data {DATA} --figure {output.figure} --matrices {output.matrices} \
+            --type {RISK_TYPE} --years {config[risk][years]}
         """
